@@ -66,6 +66,9 @@ export class MyNotesDatabase extends Dexie {
         }
       });
     });
+    this.version(7).stores({
+      todos: "++id, list_id, completed, priority, *tags, order, source_note_id, updated_at",
+    });
   }
 }
 

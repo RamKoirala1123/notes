@@ -3,6 +3,7 @@
 import React, { useState, useRef, useEffect } from "react";
 import { Todo, TodoList } from "@/lib/types";
 import { db } from "@/lib/db";
+import { toggleTaskInContent } from "@/lib/markdown";
 import {
   CheckSquare,
   Square,
@@ -209,10 +210,33 @@ export const TodoWorkspace: React.FC<TodoWorkspaceProps> = ({
 
   const handleToggleComplete = async (todo: Todo) => {
     if (todo.id) {
+      const nextCompleted = !todo.completed;
+      const now = new Date().toISOString();
       await db.todos.update(todo.id, {
-        completed: !todo.completed,
-        updated_at: new Date().toISOString(),
+        completed: nextCompleted,
+        updated_at: now,
       });
+
+      if (todo.source_note_id && todo.source_task_index !== undefined) {
+        try {
+          const sourceNote = await db.notes.get(todo.source_note_id);
+          if (sourceNote?.id) {
+            const updatedContent = toggleTaskInContent(
+              sourceNote.content,
+              todo.source_task_index,
+              nextCompleted
+            );
+            if (updatedContent !== sourceNote.content) {
+              await db.notes.update(sourceNote.id, {
+                content: updatedContent,
+                updated_at: now,
+              });
+            }
+          }
+        } catch (err) {
+          console.error("Failed to sync todo completion to source note:", err);
+        }
+      }
     }
   };
 
@@ -1011,15 +1035,26 @@ export const TodoWorkspace: React.FC<TodoWorkspaceProps> = ({
                       </div>
                     ) : (
                       <div className="flex-1 min-w-0 pr-2">
-                        <h3
-                          className={`text-xs font-medium leading-relaxed break-words ${
-                            todo.completed
-                              ? "line-through text-neutral-500"
-                              : "text-neutral-200"
-                          }`}
-                        >
-                          {todo.title}
-                        </h3>
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <h3
+                            className={`text-xs font-medium leading-relaxed break-words ${
+                              todo.completed
+                                ? "line-through text-neutral-500"
+                                : "text-neutral-200"
+                            }`}
+                          >
+                            {todo.title}
+                          </h3>
+                          {todo.source_note_id !== undefined && (
+                            <span
+                              className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[9px] font-medium bg-indigo-500/15 text-indigo-300 border border-indigo-500/25 shrink-0"
+                              title="Synced with a note checklist"
+                            >
+                              <FileText className="w-2.5 h-2.5" />
+                              <span>Synced</span>
+                            </span>
+                          )}
+                        </div>
 
                         {/* Description / Notes (only if present) */}
                         {todo.description && (

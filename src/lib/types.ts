@@ -30,6 +30,8 @@ export interface Todo {
   due_date?: string;
   tags: string[];
   order?: number;
+  source_note_id?: number;
+  source_task_index?: number;
   created_at: string;
   updated_at: string;
 }

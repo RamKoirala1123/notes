@@ -3,6 +3,8 @@
 import React, { useState, useEffect, useRef, useCallback } from "react";
 import type { Editor } from "@tiptap/core";
 import { Note } from "@/lib/types";
+import { db } from "@/lib/db";
+import { saveImageToArtifacts } from "@/lib/media";
 import { generateSlug, extractTitle, extractInlineTags, downloadFile, formatNoteToMarkdown, toggleTaskInContent } from "@/lib/markdown";
 import dynamic from "next/dynamic";
 import { MarkdownRenderer } from "./MarkdownRenderer";
@@ -224,6 +226,55 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
   const [isDraggingGrid, setIsDraggingGrid] = useState(false);
   const tableButtonRef = useRef<HTMLButtonElement>(null);
 
+  // Image Upload / URL Menu state
+  const [isImageMenuOpen, setIsImageMenuOpen] = useState(false);
+  const [imageMenuPos, setImageMenuPos] = useState({ top: 0, left: 0 });
+  const imageButtonRef = useRef<HTMLButtonElement>(null);
+  const imageFileInputRef = useRef<HTMLInputElement>(null);
+
+  const handleUploadImageFiles = async (files: FileList | File[]) => {
+    const imageFiles = Array.from(files).filter((f) => f.type.startsWith("image/"));
+    if (imageFiles.length === 0) return;
+
+    for (const file of imageFiles) {
+      try {
+        const { artifactUrl } = await saveImageToArtifacts(file, note.id ?? 0);
+        const alt = file.name || "Uploaded image";
+        if (latestDataRef.current.viewMode === "edit" && richEditor) {
+          richEditor.chain().focus().setImage({ src: artifactUrl, alt }).run();
+        } else {
+          handleInsertText(`![${alt}](${artifactUrl})\n`);
+        }
+      } catch (err) {
+        console.error("Failed to upload image:", err);
+        onShowToast?.("Failed to save image");
+      }
+    }
+    onShowToast?.(imageFiles.length > 1 ? `Saved ${imageFiles.length} images locally` : "Image saved locally");
+  };
+
+  useEffect(() => {
+    if (!isImageMenuOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      const target = e.target as HTMLElement;
+      if (
+        !target.closest?.(".image-insert-menu") &&
+        !imageButtonRef.current?.contains(target)
+      ) {
+        setIsImageMenuOpen(false);
+      }
+    };
+    const handleEscape = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setIsImageMenuOpen(false);
+    };
+    window.addEventListener("mousedown", handleOutside);
+    window.addEventListener("keydown", handleEscape);
+    return () => {
+      window.removeEventListener("mousedown", handleOutside);
+      window.removeEventListener("keydown", handleEscape);
+    };
+  }, [isImageMenuOpen]);
+
   useEffect(() => {
     if (!isTablePickerOpen) return;
     const handlePointerUpGlobal = () => setIsDraggingGrid(false);
@@ -333,6 +384,13 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
   }, [viewMode]);
 
   useEffect(() => setFolder(note.folder), [note.folder]);
+
+  // Reflect external note content updates (e.g., when a synced Todo toggles a task)
+  useEffect(() => {
+    if (isSaved && note.content !== content) {
+      setContent(note.content);
+    }
+  }, [note.content]);
 
   const handleSave = async () => {
     const { title: curTitle, content: curContent, tags: curTags, note: curNote, folder: curFolder } = latestDataRef.current;
@@ -492,10 +550,107 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
     }
   };
 
+  const syncNoteTasksToTodos = async (markdownContent: string) => {
+    if (!note.id) return;
+    try {
+      const linkedTodos = await db.todos.where("source_note_id").equals(note.id).toArray();
+      if (linkedTodos.length === 0) return;
+
+      const taskStates: boolean[] = [];
+      const regex = /(?:^|\n)\s*[-*+]\s+\[([ xX])\]/g;
+      let match: RegExpExecArray | null;
+      while ((match = regex.exec(markdownContent)) !== null) {
+        taskStates.push(match[1].toLowerCase() === "x");
+      }
+
+      const now = new Date().toISOString();
+      for (const todo of linkedTodos) {
+        if (todo.id && todo.source_task_index !== undefined && todo.source_task_index < taskStates.length) {
+          const nextCompleted = taskStates[todo.source_task_index];
+          if (todo.completed !== nextCompleted) {
+            await db.todos.update(todo.id, { completed: nextCompleted, updated_at: now });
+          }
+        }
+      }
+    } catch (err) {
+      console.error("Failed to sync note tasks to todos:", err);
+    }
+  };
+
+  const handleSendTaskToTodos = async (taskIndex: number | null, taskText: string, checked: boolean) => {
+    const cleanText = taskText.trim();
+    if (!cleanText || !note.id) return;
+
+    try {
+      let resolvedIndex = taskIndex;
+      if (resolvedIndex === null) {
+        let idx = 0;
+        const lines = content.split("\n");
+        for (const line of lines) {
+          const m = line.match(/^\s*[-*+]\s+\[[ xX]\]\s*(.*)$/);
+          if (m) {
+            if (m[1].trim() === cleanText) {
+              resolvedIndex = idx;
+              break;
+            }
+            idx++;
+          }
+        }
+      }
+
+      const existing = await db.todos.where("source_note_id").equals(note.id).toArray();
+      const duplicate = existing.find(
+        (t) =>
+          (resolvedIndex !== null && t.source_task_index === resolvedIndex) ||
+          t.title.trim() === cleanText
+      );
+      if (duplicate) {
+        if (duplicate.id && duplicate.completed !== checked) {
+          await db.todos.update(duplicate.id, {
+            completed: checked,
+            updated_at: new Date().toISOString(),
+          });
+        }
+        onShowToast?.("Already synced with Todos");
+        return;
+      }
+
+      let lists = await db.todoLists.orderBy("updated_at").reverse().toArray();
+      let targetListId = lists[0]?.id;
+      if (!targetListId) {
+        targetListId = await db.todoLists.add({
+          title: "My Tasks",
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        });
+      }
+
+      const now = new Date().toISOString();
+      await db.todos.add({
+        list_id: targetListId,
+        title: cleanText,
+        description: `From note: ${title || note.title}`,
+        completed: checked,
+        priority: "medium",
+        tags: note.tags || [],
+        source_note_id: note.id,
+        source_task_index: resolvedIndex ?? undefined,
+        created_at: now,
+        updated_at: now,
+      });
+
+      onShowToast?.("Added to Todos (completion synced)");
+    } catch (err) {
+      console.error("Failed to send task to todos:", err);
+      onShowToast?.("Could not add task to Todos");
+    }
+  };
+
   // Interactive checklist toggling in Preview and Split mode (Phase 3)
   const handleToggleTask = (taskIndex: number, checked: boolean) => {
     setContent((prev) => {
       const updated = toggleTaskInContent(prev, taskIndex, checked);
+      void syncNoteTasksToTodos(updated);
       return updated;
     });
     setIsSaved(false);
@@ -742,8 +897,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
           break;
         case "image": {
           chain.run();
-          const url = window.prompt("Enter image URL:", "https://");
-          if (url) richEditor.chain().focus().setImage({ src: url }).run();
+          imageFileInputRef.current?.click();
           break;
         }
         default:
@@ -878,6 +1032,26 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
   };
 
   const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const files = e.clipboardData?.files;
+    if (files && files.length > 0) {
+      const imageFiles = Array.from(files).filter((f) => f.type.startsWith("image/"));
+      if (imageFiles.length > 0) {
+        e.preventDefault();
+        void (async () => {
+          for (const file of imageFiles) {
+            try {
+              const { artifactUrl } = await saveImageToArtifacts(file, note.id ?? 0);
+              handleInsertText(`![${file.name || "Pasted image"}](${artifactUrl})\n`);
+            } catch (err) {
+              console.error("Failed to paste image:", err);
+              onShowToast?.("Failed to save pasted image");
+            }
+          }
+        })();
+        return;
+      }
+    }
+
     const text = e.clipboardData.getData("text");
     if (!text) return;
 
@@ -2003,19 +2177,26 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
           [[ ]]
         </button>
         <button
+          ref={imageButtonRef}
           type="button"
+          aria-expanded={isImageMenuOpen}
           onMouseDown={(e) => e.preventDefault()}
           onClick={() => {
-            if (viewMode === "edit") {
-              if (!richEditor) return;
-              const url = window.prompt("Enter image URL:", "https://");
-              if (url) richEditor.chain().focus().setImage({ src: url }).run();
-            } else {
-              handleInsertText("![Alt text](", ")");
+            if (isImageMenuOpen) {
+              setIsImageMenuOpen(false);
+              return;
             }
+            const rect = imageButtonRef.current?.getBoundingClientRect();
+            if (rect) {
+              setImageMenuPos({
+                top: rect.bottom + 6,
+                left: Math.min(rect.left, window.innerWidth - 190),
+              });
+            }
+            setIsImageMenuOpen(true);
           }}
-          className="p-1.5 rounded-md hover:bg-white/[0.08] text-neutral-400 hover:text-white transition-colors"
-          title="Insert Image (![alt](url))"
+          className={toolbarBtnClass(isImageMenuOpen)}
+          title="Insert Image (Upload from device or URL)"
         >
           <ImageIcon className="w-3.5 h-3.5" />
         </button>
@@ -2257,10 +2438,13 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
 
               <RichNoteEditor
                 initialContent={content}
+                noteId={note.id}
                 onEditorReady={handleRichEditorReady}
+                onSendTaskToTodos={(text, checked) => void handleSendTaskToTodos(null, text, checked)}
                 onChange={value => {
                   setContent(value);
                   setIsSaved(false);
+                  void syncNoteTasksToTodos(value);
                 }}
               />
             </div>
@@ -2283,7 +2467,11 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
                 </span>
               ))}
             </div>
-            <MarkdownRenderer content={content} onToggleTask={handleToggleTask} />
+            <MarkdownRenderer
+              content={content}
+              onToggleTask={handleToggleTask}
+              onSendTaskToTodos={(idx, text, checked) => void handleSendTaskToTodos(idx, text, checked)}
+            />
           </article>
         </div>
       </div>
@@ -2305,6 +2493,59 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
         position={selectionToolbarPosition}
         onAction={handleSelectionAction}
       />
+
+      {/* Hidden File Input for Device Image Upload */}
+      <input
+        ref={imageFileInputRef}
+        type="file"
+        accept="image/*"
+        multiple
+        className="hidden"
+        onChange={(e) => {
+          if (e.target.files && e.target.files.length > 0) {
+            void handleUploadImageFiles(e.target.files);
+          }
+          e.target.value = "";
+        }}
+      />
+
+      {/* Image Insert Popover (Upload from device or URL) */}
+      {isImageMenuOpen && (
+        <div
+          className="image-insert-menu fixed z-50 w-44 rounded-xl border border-neutral-800 bg-neutral-900/95 p-1 text-xs shadow-2xl backdrop-blur-xl select-none"
+          style={{ top: imageMenuPos.top, left: imageMenuPos.left }}
+          onMouseDown={(e) => e.preventDefault()}
+        >
+          <button
+            type="button"
+            onClick={() => {
+              setIsImageMenuOpen(false);
+              imageFileInputRef.current?.click();
+            }}
+            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-neutral-200 hover:bg-neutral-800 transition-colors"
+          >
+            <ImageIcon className="h-3.5 w-3.5 text-indigo-400" />
+            <span>Upload from device</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setIsImageMenuOpen(false);
+              if (viewMode === "edit") {
+                if (!richEditor) return;
+                const url = window.prompt("Enter image URL:", "https://");
+                if (url) richEditor.chain().focus().setImage({ src: url }).run();
+              } else {
+                handleInsertText("![Alt text](", ")");
+              }
+            }}
+            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-neutral-300 hover:bg-neutral-800 transition-colors"
+          >
+            <Link2 className="h-3.5 w-3.5 text-neutral-400" />
+            <span>Insert image URL</span>
+          </button>
+        </div>
+      )}
 
       {/* Interactive MS Word-style Table Grid Picker */}
       {isTablePickerOpen && (

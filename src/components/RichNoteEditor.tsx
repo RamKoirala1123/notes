@@ -3,9 +3,11 @@
 import { useEffect, useRef, useState } from "react";
 import { Mark, Node, type Editor, type JSONContent } from "@tiptap/core";
 import { EditorContent, NodeViewWrapper, ReactNodeViewRenderer, useEditor, useEditorState } from "@tiptap/react";
-import { Trash2 } from "lucide-react";
+import { Trash2, CheckSquare } from "lucide-react";
 import katex from "katex";
 import "katex/dist/katex.min.css";
+import { saveImageToArtifacts } from "@/lib/media";
+import { ArtifactImage } from "./ArtifactImage";
 import StarterKit from "@tiptap/starter-kit";
 import { TableKit } from "@tiptap/extension-table";
 import TaskList from "@tiptap/extension-task-list";
@@ -87,9 +89,23 @@ const subscriptMark = Mark.create({
   renderMarkdown: (node, h) => `<sub>${h.renderChildren(node)}</sub>`,
 });
 
+const artifactImageExtension = Image.configure({ inline: true }).extend({
+  addNodeView() {
+    return ReactNodeViewRenderer(({ node }) => (
+      <NodeViewWrapper as="span" className="inline-block max-w-full">
+        <ArtifactImage
+          src={String(node.attrs.src || "")}
+          alt={String(node.attrs.alt || "")}
+          className="max-w-full rounded-lg my-1.5 border border-neutral-800/80"
+        />
+      </NodeViewWrapper>
+    ));
+  },
+});
+
 const extensions = [
   StarterKit.configure({ link: { openOnClick: false }, trailingNode: false }),
-  TableKit, TaskList, TaskItem.configure({ nested: true }), Image.configure({ inline: true }),
+  TableKit, TaskList, TaskItem.configure({ nested: true }), artifactImageExtension,
   inlineMath, superscriptMark, subscriptMark, sourceBlock,
 ];
 const markdown = new MarkdownManager({ extensions });
@@ -116,22 +132,71 @@ function readDocument(source: string) {
   return { doc: { type: "doc", content: blocks.length ? blocks : [{ type: "paragraph" }] }, originals };
 }
 
-export default function RichNoteEditor({ initialContent, onChange, onEditorReady }: {
+export default function RichNoteEditor({
+  initialContent,
+  onChange,
+  onEditorReady,
+  noteId,
+  onSendTaskToTodos,
+}: {
   initialContent: string;
   onChange: (markdown: string) => void;
   onEditorReady?: (editor: Editor | null) => void;
+  noteId?: number;
+  onSendTaskToTodos?: (taskText: string, checked: boolean) => void;
 }) {
   const [initial] = useState(() => readDocument(initialContent));
   const originalBlocks = useRef(new WeakMap<object, string>());
+  const editorRef = useRef<Editor | null>(null);
+
+  const insertImageFiles = async (files: FileList | File[]) => {
+    const imageFiles = Array.from(files).filter((f) => f.type.startsWith("image/"));
+    if (imageFiles.length === 0) return false;
+    for (const file of imageFiles) {
+      try {
+        const { artifactUrl } = await saveImageToArtifacts(file, noteId ?? 0);
+        editorRef.current
+          ?.chain()
+          .focus()
+          .setImage({ src: artifactUrl, alt: file.name || "Pasted image" })
+          .run();
+      } catch (err) {
+        console.error("Failed to store pasted image:", err);
+      }
+    }
+    return true;
+  };
+
   const editor = useEditor({
     extensions,
     immediatelyRender: false,
     content: initial.doc,
-    editorProps: { attributes: {
-      class: "markdown-body rich-note-body min-h-72 outline-none py-3",
-      role: "textbox", "aria-label": "Note body", "aria-multiline": "true",
-    } },
+    editorProps: {
+      attributes: {
+        class: "markdown-body rich-note-body min-h-72 outline-none py-3",
+        role: "textbox", "aria-label": "Note body", "aria-multiline": "true",
+      },
+      handlePaste: (_view, event) => {
+        const files = event.clipboardData?.files;
+        if (files && Array.from(files).some((f) => f.type.startsWith("image/"))) {
+          event.preventDefault();
+          void insertImageFiles(files);
+          return true;
+        }
+        return false;
+      },
+      handleDrop: (_view, event) => {
+        const files = event.dataTransfer?.files;
+        if (files && Array.from(files).some((f) => f.type.startsWith("image/"))) {
+          event.preventDefault();
+          void insertImageFiles(files);
+          return true;
+        }
+        return false;
+      },
+    },
     onCreate: ({ editor }) => {
+      editorRef.current = editor;
       editor.state.doc.forEach((node, _offset, index) => {
         if (index < initial.originals.length) originalBlocks.current.set(node, initial.originals[index]);
       });
@@ -146,10 +211,30 @@ export default function RichNoteEditor({ initialContent, onChange, onEditorReady
       onChange(blocks.join("\n\n"));
     },
   });
-  const isInTable = useEditorState({
+  const editorContext = useEditorState({
     editor,
-    selector: ({ editor }) => Boolean(editor?.isActive("table")),
+    selector: ({ editor }) => ({
+      isInTable: Boolean(editor?.isActive("table")),
+      isInTaskItem: Boolean(editor?.isActive("taskItem")),
+    }),
   });
+  const isInTable = Boolean(editorContext?.isInTable);
+  const isInTaskItem = Boolean(editorContext?.isInTaskItem);
+
+  const handleSendCurrentTaskToTodos = () => {
+    if (!editor || !onSendTaskToTodos) return;
+    const { $from } = editor.state.selection;
+    for (let d = $from.depth; d > 0; d--) {
+      const node = $from.node(d);
+      if (node.type.name === "taskItem") {
+        const text = node.textContent.trim();
+        if (text) {
+          onSendTaskToTodos(text, Boolean(node.attrs.checked));
+        }
+        break;
+      }
+    }
+  };
 
   useEffect(() => {
     onEditorReady?.(editor ?? null);
@@ -163,6 +248,21 @@ export default function RichNoteEditor({ initialContent, onChange, onEditorReady
 
   return (
     <div className="mt-4 min-w-0">
+      {isInTaskItem && onSendTaskToTodos && !isInTable && (
+        <div className="sticky top-0 z-10 mb-2 flex items-center justify-between rounded-lg border border-indigo-500/30 bg-indigo-950/30 px-2.5 py-1.5 backdrop-blur-md select-none">
+          <span className="text-[11px] text-indigo-200">Checklist item</span>
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={handleSendCurrentTaskToTodos}
+            className="flex items-center gap-1.5 rounded-md bg-indigo-600 hover:bg-indigo-500 px-2.5 py-1 text-[11px] font-semibold text-white transition-colors"
+            title="Send this checklist item to Todos"
+          >
+            <CheckSquare className="h-3 w-3" />
+            <span>Send to Todos</span>
+          </button>
+        </div>
+      )}
       {isInTable && (
         <div
           role="group"

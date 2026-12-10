@@ -7,8 +7,9 @@ import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
 import rehypeRaw from "rehype-raw";
 import { processWikilinks, parseFrontmatter } from "@/lib/markdown";
+import { ArtifactImage } from "./ArtifactImage";
 
-import { Info, Lightbulb, AlertTriangle, Bookmark, ShieldAlert, ExternalLink } from "lucide-react";
+import { Info, Lightbulb, AlertTriangle, Bookmark, ShieldAlert, ExternalLink, ListTodo } from "lucide-react";
 
 // Import KaTeX styles
 import "katex/dist/katex.min.css";
@@ -17,6 +18,7 @@ interface MarkdownRendererProps {
   content: string;
   className?: string;
   onToggleTask?: (taskIndex: number, checked: boolean) => void;
+  onSendTaskToTodos?: (taskIndex: number, taskText: string, checked: boolean) => void;
 }
 
 /**
@@ -88,6 +90,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
   content,
   className = "",
   onToggleTask,
+  onSendTaskToTodos,
 }) => {
   const { body } = parseFrontmatter(content);
   const normalizedBody = normalizeCalloutSyntax(body);
@@ -101,8 +104,51 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
         remarkPlugins={[remarkGfm, remarkMath]}
         rehypePlugins={[rehypeRaw, rehypeKatex]}
         components={{
-          // Interactive GFM Task List Checkboxes
-          input({ checked, type, ...props }: any) {
+          // Interactive GFM Task List Checkboxes + Send to Todos
+          li({ children, className: liClassName, ...props }: any) {
+            const isTask = typeof liClassName === "string" && liClassName.includes("task-list-item");
+            if (isTask && onSendTaskToTodos) {
+              const currentIdx = taskCounter;
+              const extractText = (node: React.ReactNode): string => {
+                if (typeof node === "string" || typeof node === "number") return String(node);
+                if (Array.isArray(node)) return node.map(extractText).join("");
+                if (React.isValidElement<{ children?: React.ReactNode }>(node)) {
+                  return extractText(node.props.children);
+                }
+                return "";
+              };
+              return (
+                <li className={`${liClassName} group/task`} {...props}>
+                  <span className="flex-1 min-w-0">{children}</span>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      const liEl = (e.currentTarget as HTMLElement).closest("li");
+                      const checkbox = liEl?.querySelector('input[type="checkbox"]') as HTMLInputElement | null;
+                      const text = extractText(children).trim();
+                      if (text) {
+                        onSendTaskToTodos(currentIdx, text, Boolean(checkbox?.checked));
+                      }
+                    }}
+                    className="ml-2 opacity-0 group-hover/task:opacity-100 focus:opacity-100 inline-flex items-center gap-1 rounded-md border border-indigo-500/30 bg-indigo-500/15 px-1.5 py-0.5 text-[10px] font-medium text-indigo-300 hover:bg-indigo-500/25 transition-all shrink-0"
+                    title="Send this task to Todos (keeps completion synced)"
+                  >
+                    <ListTodo className="w-3 h-3" />
+                    <span>+ Todo</span>
+                  </button>
+                </li>
+              );
+            }
+            return (
+              <li className={liClassName} {...props}>
+                {children}
+              </li>
+            );
+          },
+
+          input({ checked, type, disabled: _disabled, ...props }: any) {
             if (type === "checkbox") {
               const currentTaskIdx = taskCounter++;
               return (
@@ -112,12 +158,23 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
                   onChange={(e) => {
                     onToggleTask?.(currentTaskIdx, e.target.checked);
                   }}
-                  className="accent-indigo-500 cursor-pointer rounded mr-2"
+                  className="h-3.5 w-3.5 accent-indigo-500 cursor-pointer rounded mr-2"
                   {...props}
                 />
               );
             }
             return <input type={type} {...props} />;
+          },
+
+          img({ src, alt, ...props }: any) {
+            return (
+              <ArtifactImage
+                src={src || ""}
+                alt={alt || ""}
+                className="rounded-lg max-w-full my-3 border border-neutral-800/80"
+                {...props}
+              />
+            );
           },
 
           // Custom Callout rendering
