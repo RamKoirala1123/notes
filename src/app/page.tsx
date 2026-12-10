@@ -3,6 +3,8 @@
 import React, { useState, useEffect, useRef } from "react";
 import { useLiveQuery } from "dexie-react-hooks";
 import { db, ensureSeeded } from "@/lib/db";
+import { isSupabaseConfigured } from "@/lib/supabase";
+import { pushPublishedNoteToSupabase, syncWithSupabase } from "@/lib/sync";
 import { Note, TodoList } from "@/lib/types";
 import { generateSlug, generateUniqueSlug, formatNoteToMarkdown, downloadFile } from "@/lib/markdown";
 import { Sidebar } from "@/components/Sidebar";
@@ -45,9 +47,16 @@ export default function HomePage() {
     }, 2200);
   };
 
-  // Seed DB on mount if empty
+  // Seed DB on mount if empty, and sync with Supabase when signed in
   useEffect(() => {
     ensureSeeded();
+    if (!isSupabaseConfigured) return;
+    void syncWithSupabase();
+    const onFocus = () => {
+      void syncWithSupabase();
+    };
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
   }, []);
 
   // Fetch live notes, todos & todoLists from IndexedDB
@@ -318,6 +327,9 @@ export default function HomePage() {
     if (updatedNote.id) {
       const { title, slug, content, tags, folder, updated_at } = updatedNote;
       await db.notes.update(updatedNote.id, { title, slug, content, tags, folder, updated_at });
+      if (isSupabaseConfigured) {
+        void syncWithSupabase();
+      }
     }
   };
 
@@ -329,13 +341,26 @@ export default function HomePage() {
   };
 
   const handleTogglePublish = async (noteId: number, isPublished: boolean) => {
+    const now = new Date().toISOString();
+    const publishedAt = isPublished ? now : undefined;
     await db.notes.update(noteId, {
       is_published: isPublished,
-      published_at: isPublished ? new Date().toISOString() : undefined,
+      published_at: publishedAt,
+      updated_at: now,
     });
 
     if (publishModalNote && publishModalNote.id === noteId) {
-      setPublishModalNote({ ...publishModalNote, is_published: isPublished });
+      setPublishModalNote({
+        ...publishModalNote,
+        is_published: isPublished,
+        published_at: publishedAt,
+        updated_at: now,
+      });
+    }
+
+    const updated = await db.notes.get(noteId);
+    if (updated) {
+      await pushPublishedNoteToSupabase(updated);
     }
   };
 

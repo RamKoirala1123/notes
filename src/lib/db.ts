@@ -69,6 +69,11 @@ export class MyNotesDatabase extends Dexie {
     this.version(7).stores({
       todos: "++id, list_id, completed, priority, *tags, order, source_note_id, updated_at",
     });
+    this.version(8).stores({
+      notes: "++id, sync_id, slug, *tags, updated_at, is_published, folder",
+      todoLists: "++id, sync_id, title, updated_at",
+      todos: "++id, sync_id, list_id, completed, priority, *tags, order, source_note_id, updated_at",
+    });
   }
 }
 

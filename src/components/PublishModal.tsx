@@ -1,8 +1,10 @@
 "use client";
 
 import React, { useState } from "react";
+import Link from "next/link";
 import { Note } from "@/lib/types";
-import { downloadFile } from "@/lib/markdown";
+import { downloadFile, generateSlug } from "@/lib/markdown";
+import { isSupabaseConfigured } from "@/lib/supabase";
 import { Globe, Copy, Check, Download, X, ExternalLink, ShieldCheck } from "lucide-react";
 
 interface PublishModalProps {
@@ -17,9 +19,11 @@ export const PublishModal: React.FC<PublishModalProps> = ({ note, isOpen, onClos
 
   if (!isOpen) return null;
 
+  const safeSlug = note.slug || generateSlug(note.title || "untitled");
+  const publicPath = `/public/notes/${safeSlug}`;
   const publicUrl = typeof window !== "undefined"
-    ? `${window.location.origin}/public/notes/${note.slug}`
-    : `/public/notes/${note.slug}`;
+    ? `${window.location.origin}${publicPath}`
+    : publicPath;
 
   const handleCopyLink = () => {
     navigator.clipboard.writeText(publicUrl);
@@ -105,9 +109,11 @@ export const PublishModal: React.FC<PublishModalProps> = ({ note, isOpen, onClos
                   type="text"
                   readOnly
                   value={publicUrl}
+                  onClick={(e) => (e.target as HTMLInputElement).select()}
                   className="flex-1 bg-neutral-950 border border-neutral-800 rounded-xl px-3 py-2 text-xs font-mono text-neutral-300 focus:outline-none"
                 />
                 <button
+                  type="button"
                   onClick={handleCopyLink}
                   className="px-3 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold flex items-center gap-1 transition-colors"
                 >
@@ -117,18 +123,19 @@ export const PublishModal: React.FC<PublishModalProps> = ({ note, isOpen, onClos
               </div>
 
               <div className="pt-2 flex justify-between items-center text-xs">
-                <a
-                  href={publicUrl}
+                <Link
+                  href={publicPath}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="text-indigo-400 hover:text-indigo-300 flex items-center gap-1"
+                  className="text-indigo-400 hover:text-indigo-300 flex items-center gap-1 font-medium"
                 >
-                  <span>Preview Page</span>
+                  <span>Open Published Page</span>
                   <ExternalLink className="w-3 h-3" />
-                </a>
+                </Link>
 
                 <span className="flex items-center gap-1 text-emerald-400 text-[11px]">
-                  <ShieldCheck className="w-3.5 h-3.5" /> HTML Sanitized
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  {isSupabaseConfigured ? "Public Cloud Link" : "Local Preview"}
                 </span>
               </div>
             </div>

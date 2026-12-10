@@ -1,4 +1,5 @@
 import { db } from "./db";
+import { getSupabaseClient } from "./supabase";
 
 const artifactDataCache = new Map<string, string>();
 
@@ -70,6 +71,25 @@ export async function resolveArtifactUrl(src: string): Promise<string> {
   if (record?.data) {
     artifactDataCache.set(sha256, record.data);
     return record.data;
+  }
+
+  const supabase = getSupabaseClient();
+  if (supabase) {
+    const { data: art } = await supabase
+      .from("artifacts")
+      .select("storage_path")
+      .eq("sha256", sha256)
+      .limit(1)
+      .maybeSingle();
+    if (art?.storage_path) {
+      const { data: pub } = supabase.storage
+        .from("note-images")
+        .getPublicUrl(art.storage_path);
+      if (pub?.publicUrl) {
+        artifactDataCache.set(sha256, pub.publicUrl);
+        return pub.publicUrl;
+      }
+    }
   }
   return src;
 }

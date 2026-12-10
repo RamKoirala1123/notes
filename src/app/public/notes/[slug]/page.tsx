@@ -3,6 +3,7 @@
 import React, { useEffect, useState } from "react";
 import { useParams } from "next/navigation";
 import { db } from "@/lib/db";
+import { getSupabaseClient } from "@/lib/supabase";
 import { Note } from "@/lib/types";
 import { MarkdownRenderer } from "@/components/MarkdownRenderer";
 import { Globe, Calendar, Tag, ShieldCheck } from "lucide-react";
@@ -16,18 +17,49 @@ export default function PublicNotePage() {
 
   useEffect(() => {
     if (!slug) return;
-    db.notes
-      .where("slug")
-      .equals(slug)
-      .first()
-      .then((found) => {
-        if (found && found.is_published) {
-          setNote(found);
-        } else {
-          setNote(null);
+    let active = true;
+
+    const loadPublishedNote = async () => {
+      const supabase = getSupabaseClient();
+      if (supabase) {
+        const { data } = await supabase
+          .from("notes")
+          .select("*")
+          .eq("slug", slug)
+          .eq("is_published", true)
+          .is("deleted_at", null)
+          .limit(1)
+          .maybeSingle();
+
+        if (data && active) {
+          setNote({
+            sync_id: data.id,
+            slug: data.slug,
+            title: data.title,
+            content: data.content,
+            tags: data.tags || [],
+            folder: data.folder || undefined,
+            is_published: true,
+            published_at: data.published_at || undefined,
+            created_at: data.created_at,
+            updated_at: data.updated_at,
+          });
+          setLoading(false);
+          return;
         }
+      }
+
+      const local = await db.notes.where("slug").equals(slug).first();
+      if (active) {
+        setNote(local && local.is_published ? local : null);
         setLoading(false);
-      });
+      }
+    };
+
+    void loadPublishedNote();
+    return () => {
+      active = false;
+    };
   }, [slug]);
 
   if (loading) {

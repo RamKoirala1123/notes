@@ -1,11 +1,13 @@
 export interface Note {
   id?: number;
+  sync_id?: string;
   slug: string;
   title: string;
   content: string;
   tags: string[];
   created_at: string;
   updated_at: string;
+  deleted_at?: string;
   is_published: boolean;
   published_at?: string;
   folder?: string;
@@ -13,15 +15,18 @@ export interface Note {
 
 export interface TodoList {
   id?: number;
+  sync_id?: string;
   title: string;
   created_at: string;
   updated_at: string;
+  deleted_at?: string;
   color?: string;
   icon?: string;
 }
 
 export interface Todo {
   id?: number;
+  sync_id?: string;
   list_id?: number;
   title: string;
   description?: string;
@@ -34,6 +39,7 @@ export interface Todo {
   source_task_index?: number;
   created_at: string;
   updated_at: string;
+  deleted_at?: string;
 }
 
 export interface Artifact {
