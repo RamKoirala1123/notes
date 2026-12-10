@@ -26,7 +26,19 @@ export interface SyncResult {
   pushedNotes?: number;
 }
 
+let activeSyncPromise: Promise<SyncResult> | null = null;
+
 export async function syncWithSupabase(): Promise<SyncResult> {
+  if (activeSyncPromise) {
+    return activeSyncPromise;
+  }
+  activeSyncPromise = runSyncWithSupabase().finally(() => {
+    activeSyncPromise = null;
+  });
+  return activeSyncPromise;
+}
+
+async function runSyncWithSupabase(): Promise<SyncResult> {
   const supabase = getSupabaseClient();
   if (!supabase) {
     return { ok: false, message: "Supabase is not configured (.env.local missing)" };
@@ -76,6 +88,10 @@ export async function syncWithSupabase(): Promise<SyncResult> {
       .select("*")
       .eq("user_id", userId);
     if (listsErr) throw listsErr;
+
+    if (remoteLists && remoteLists.length > 0 && typeof window !== "undefined") {
+      localStorage.setItem("mynotes_seeded", "true");
+    }
 
     const remoteListMap = new Map((remoteLists || []).map((r: any) => [r.id as string, r]));
     const localListBySync = new Map(localLists.map((l) => [l.sync_id!, l]));

@@ -100,6 +100,28 @@ export const TodoWorkspace: React.FC<TodoWorkspaceProps> = ({
   const isLongPressFiredRef = useRef(false);
   const [longPressActiveId, setLongPressActiveId] = useState<number | null>(null);
 
+  // Multi-select state for bulk delete
+  const [isSelectMode, setIsSelectMode] = useState(false);
+  const [selectedTodoIds, setSelectedTodoIds] = useState<number[]>([]);
+
+  const toggleTodoSelection = (id: number) => {
+    setSelectedTodoIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+    );
+  };
+
+  const handleDeleteSelectedTodos = async () => {
+    if (selectedTodoIds.length === 0) return;
+    if (!confirm(`Delete ${selectedTodoIds.length} selected task(s)?`)) return;
+    const targets = todos.filter((t) => t.id && selectedTodoIds.includes(t.id));
+    await db.todos.bulkDelete(selectedTodoIds);
+    for (const t of targets) {
+      if (t.sync_id) void deleteRemoteRecord("todos", t.sync_id);
+    }
+    setSelectedTodoIds([]);
+    setIsSelectMode(false);
+  };
+
   // Determine active list (fallback to first list)
   const activeList =
     todoLists.find((l) => l.id === activeTodoListId) ||
@@ -721,8 +743,63 @@ export const TodoWorkspace: React.FC<TodoWorkspaceProps> = ({
             <option value="medium">Medium</option>
             <option value="low">Low</option>
           </select>
+
+          {/* Multi-select Toggle */}
+          {listTodos.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                setIsSelectMode((prev) => !prev);
+                setSelectedTodoIds([]);
+              }}
+              className={`px-2.5 py-1 rounded-lg border text-xs font-medium transition-colors ${
+                isSelectMode
+                  ? "bg-indigo-600/25 border-indigo-500/40 text-indigo-200"
+                  : "bg-neutral-900 border-white/[0.08] text-neutral-400 hover:text-neutral-200"
+              }`}
+              title="Select multiple tasks to delete"
+            >
+              {isSelectMode ? "Done" : "Select"}
+            </button>
+          )}
         </div>
       </div>
+
+      {/* Bulk Selection Action Bar */}
+      {isSelectMode && (
+        <div className="px-5 py-2 bg-indigo-950/30 border-b border-indigo-500/20 flex items-center justify-between gap-2 text-xs shrink-0">
+          <div className="flex items-center gap-2">
+            <span className="text-indigo-200 font-medium">
+              {selectedTodoIds.length} selected
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                const visibleIds = filteredTodos.map((t) => t.id!).filter(Boolean);
+                const allSelected = visibleIds.length > 0 && visibleIds.every((id) => selectedTodoIds.includes(id));
+                setSelectedTodoIds(allSelected ? [] : visibleIds);
+              }}
+              className="px-2 py-0.5 rounded bg-white/[0.06] hover:bg-white/[0.1] text-neutral-200 text-[11px] transition-colors"
+            >
+              {filteredTodos.length > 0 &&
+              filteredTodos.every((t) => t.id && selectedTodoIds.includes(t.id))
+                ? "Deselect All"
+                : `Select All (${filteredTodos.length})`}
+            </button>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={selectedTodoIds.length === 0}
+              onClick={() => void handleDeleteSelectedTodos()}
+              className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 disabled:opacity-40 text-white font-semibold text-[11px] flex items-center gap-1 transition-colors"
+            >
+              <Trash2 className="w-3 h-3" />
+              <span>Delete ({selectedTodoIds.length})</span>
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* 3. Sleek Quick Add Input Bar */}
       <div className="px-5 py-2.5 bg-neutral-950 border-b border-white/[0.06] shrink-0">
@@ -870,6 +947,7 @@ export const TodoWorkspace: React.FC<TodoWorkspaceProps> = ({
             const isDropTarget = dragOverTodoId === todo.id;
             const isPressActive = longPressActiveId === todo.id;
             const isEditingThis = editingTodoId === todo.id;
+            const isSelected = Boolean(todo.id && selectedTodoIds.includes(todo.id));
 
             const priorityBadge = {
               high: "bg-rose-950/60 border-rose-800/60 text-rose-300",
@@ -880,9 +958,22 @@ export const TodoWorkspace: React.FC<TodoWorkspaceProps> = ({
             return (
               <div
                 key={todo.id}
-                onPointerDown={(e) => handlePointerDown(e, todo)}
-                onPointerMove={handlePointerMove}
-                onPointerUp={(e) => handlePointerUp(e, todo)}
+                onClick={(e) => {
+                  if (isSelectMode && todo.id) {
+                    e.stopPropagation();
+                    toggleTodoSelection(todo.id);
+                  }
+                }}
+                onPointerDown={(e) => {
+                  if (isSelectMode) return;
+                  handlePointerDown(e, todo);
+                }}
+                onPointerMove={(e) => {
+                  if (!isSelectMode) handlePointerMove(e);
+                }}
+                onPointerUp={(e) => {
+                  if (!isSelectMode) handlePointerUp(e, todo);
+                }}
                 onPointerCancel={handlePointerCancel}
                 onDragOver={(e) => handleDragOver(e, todo)}
                 onDragLeave={handleDragLeave}
@@ -890,9 +981,11 @@ export const TodoWorkspace: React.FC<TodoWorkspaceProps> = ({
                 className={`group relative p-3 rounded-xl border transition-all select-none ${
                   isEditingThis ? "cursor-default ring-1 ring-indigo-500/50" : "cursor-pointer"
                 } ${
-                  todo.completed
-                    ? "bg-neutral-950/40 border-white/[0.04] opacity-55"
-                    : "bg-white/[0.02] border-white/[0.06] hover:bg-white/[0.04] hover:border-white/[0.12] shadow-xs"
+                  isSelected
+                    ? "bg-indigo-950/35 border-indigo-500/50 ring-1 ring-indigo-500/30"
+                    : todo.completed
+                      ? "bg-neutral-950/40 border-white/[0.04] opacity-55"
+                      : "bg-white/[0.02] border-white/[0.06] hover:bg-white/[0.04] hover:border-white/[0.12] shadow-xs"
                 } ${isDragging ? "opacity-30 border-dashed border-indigo-500" : ""} ${
                   isDropTarget && dragPosition === "before"
                     ? "border-t-2 border-t-indigo-500"
@@ -918,22 +1011,33 @@ export const TodoWorkspace: React.FC<TodoWorkspaceProps> = ({
                       <GripVertical className="w-3.5 h-3.5" />
                     </div>
 
-                    {/* Checkbox */}
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        handleToggleComplete(todo);
-                      }}
-                      className="p-1 text-neutral-400 hover:text-indigo-400 transition-colors mt-0.5 shrink-0"
-                      title={todo.completed ? "Mark as pending" : "Mark as completed"}
-                    >
-                      {todo.completed ? (
-                        <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-                      ) : (
-                        <Square className="w-4 h-4 text-neutral-500 group-hover:text-indigo-400" />
-                      )}
-                    </button>
+                    {/* Checkbox (Selection Mode or Complete Toggle) */}
+                    {isSelectMode ? (
+                      <input
+                        type="checkbox"
+                        checked={isSelected}
+                        onChange={() => todo.id && toggleTodoSelection(todo.id)}
+                        onClick={(e) => e.stopPropagation()}
+                        className="mt-1 h-4 w-4 accent-indigo-500 cursor-pointer rounded shrink-0"
+                        aria-label={`Select ${todo.title}`}
+                      />
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleToggleComplete(todo);
+                        }}
+                        className="p-1 text-neutral-400 hover:text-indigo-400 transition-colors mt-0.5 shrink-0"
+                        title={todo.completed ? "Mark as pending" : "Mark as completed"}
+                      >
+                        {todo.completed ? (
+                          <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+                        ) : (
+                          <Square className="w-4 h-4 text-neutral-500 group-hover:text-indigo-400" />
+                        )}
+                      </button>
+                    )}
 
                     {/* Title, Description & Tags (Direct Inline Edit on Long Tap) */}
                     {isEditingThis ? (

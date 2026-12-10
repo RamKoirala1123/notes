@@ -97,7 +97,7 @@ export async function ensureSeeded(): Promise<void> {
     }
 
     const todoListsCount = await db.todoLists.count();
-    if (todoListsCount === 0) {
+    if (todoListsCount === 0 && !alreadySeeded) {
       await db.todoLists.add({
         title: "My Tasks",
         created_at: new Date().toISOString(),
