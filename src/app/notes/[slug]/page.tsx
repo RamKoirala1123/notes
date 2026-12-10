@@ -7,9 +7,18 @@ import { Note } from "@/lib/types";
 import { generateSlug } from "@/lib/markdown";
 import { NoteEditor } from "@/components/NoteEditor";
 import { PublishModal } from "@/components/PublishModal";
+import { AuthGate } from "@/components/AuthGate";
 import { ArrowLeft, Plus, BookOpen } from "lucide-react";
 
 export default function NoteSlugPage() {
+  return (
+    <AuthGate>
+      <NoteSlugPageContent />
+    </AuthGate>
+  );
+}
+
+function NoteSlugPageContent() {
   const params = useParams();
   const router = useRouter();
   const slug = params?.slug as string;

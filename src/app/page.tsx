@@ -15,9 +15,18 @@ import { ImportModal } from "@/components/ImportModal";
 import { SettingsModal } from "@/components/SettingsModal";
 import { QuickSearchModal } from "@/components/QuickSearchModal";
 import { TagWorkspace } from "@/components/TagWorkspace";
+import { AuthGate } from "@/components/AuthGate";
 import { Menu, Sparkles, FileText, CheckSquare, Search, Tag, X } from "lucide-react";
 
 export default function HomePage() {
+  return (
+    <AuthGate>
+      <HomePageContent />
+    </AuthGate>
+  );
+}
+
+function HomePageContent() {
   const [activeView, setActiveView] = useState<"notes" | "todos" | "tags">("notes");
   const [tabs, setTabs] = useState<{ ids: number[]; active: number | null } | null>(null);
   const [selectedTag, setSelectedTag] = useState<string | null>(null);
