@@ -4,7 +4,7 @@ import React, { useState, useEffect, useRef } from "react";
 import { useLiveQuery } from "dexie-react-hooks";
 import { db, ensureSeeded } from "@/lib/db";
 import { isSupabaseConfigured } from "@/lib/supabase";
-import { pushPublishedNoteToSupabase, syncWithSupabase } from "@/lib/sync";
+import { deleteRemoteRecord, pushPublishedNoteToSupabase, syncWithSupabase } from "@/lib/sync";
 import { Note, TodoList } from "@/lib/types";
 import { generateSlug, generateUniqueSlug, formatNoteToMarkdown, downloadFile } from "@/lib/markdown";
 import { Sidebar } from "@/components/Sidebar";
@@ -232,10 +232,17 @@ function HomePageContent() {
     const listTitle = target ? target.title : "this list";
     if (confirm(`Delete todo list "${listTitle}" and all its tasks?`)) {
       try {
+        const tasksToDelete = todos.filter((t) => t.list_id === id);
         await db.todoLists.delete(id);
-        const tasksToDelete = todos.filter((t) => t.list_id === id).map((t) => t.id!).filter(Boolean);
-        if (tasksToDelete.length > 0) {
-          await db.todos.bulkDelete(tasksToDelete);
+        if (target?.sync_id) {
+          void deleteRemoteRecord("todo_lists", target.sync_id);
+        }
+        const taskIds = tasksToDelete.map((t) => t.id!).filter(Boolean);
+        if (taskIds.length > 0) {
+          await db.todos.bulkDelete(taskIds);
+          for (const task of tasksToDelete) {
+            if (task.sync_id) void deleteRemoteRecord("todos", task.sync_id);
+          }
         }
         const remaining = todoLists.filter((l) => l.id !== id);
         setActiveTodoListId(remaining.length > 0 ? remaining[0].id || null : null);
@@ -344,8 +351,12 @@ function HomePageContent() {
 
   const handleDeleteNote = async (id: number) => {
     if (confirm("Are you sure you want to delete this note?")) {
+      const target = await db.notes.get(id);
       await db.notes.delete(id);
       closeTab(id);
+      if (target?.sync_id) {
+        void deleteRemoteRecord("notes", target.sync_id);
+      }
     }
   };
 

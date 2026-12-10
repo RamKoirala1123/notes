@@ -3,6 +3,7 @@
 import React, { useState, useRef, useEffect } from "react";
 import { Todo, TodoList } from "@/lib/types";
 import { db } from "@/lib/db";
+import { deleteRemoteRecord } from "@/lib/sync";
 import { toggleTaskInContent } from "@/lib/markdown";
 import {
   CheckSquare,
@@ -241,17 +242,25 @@ export const TodoWorkspace: React.FC<TodoWorkspaceProps> = ({
   };
 
   const handleDeleteTodo = async (id: number) => {
+    const target = await db.todos.get(id);
     await db.todos.delete(id);
+    if (target?.sync_id) {
+      void deleteRemoteRecord("todos", target.sync_id);
+    }
     if (editingTodoId === id) {
       setEditingTodoId(null);
     }
   };
 
   const handleClearCompleted = async () => {
-    const completedIds = listTodos.filter((t) => t.completed && t.id).map((t) => t.id!);
+    const completedTodos = listTodos.filter((t) => t.completed && t.id);
+    const completedIds = completedTodos.map((t) => t.id!);
     const listName = activeList ? `"${activeList.title}"` : "this list";
     if (completedIds.length > 0 && confirm(`Clear ${completedIds.length} completed task(s) from ${listName}?`)) {
       await db.todos.bulkDelete(completedIds);
+      for (const todo of completedTodos) {
+        if (todo.sync_id) void deleteRemoteRecord("todos", todo.sync_id);
+      }
     }
   };
 

@@ -135,6 +135,10 @@ export async function syncWithSupabase(): Promise<SyncResult> {
       .eq("user_id", userId);
     if (notesErr) throw notesErr;
 
+    if (remoteNotes && remoteNotes.length > 0 && typeof window !== "undefined") {
+      localStorage.setItem("mynotes_seeded", "true");
+    }
+
     const remoteNoteMap = new Map((remoteNotes || []).map((r: any) => [r.id as string, r]));
     const localNoteBySync = new Map(localNotes.map((n) => [n.sync_id!, n]));
 
@@ -320,6 +324,24 @@ export async function syncWithSupabase(): Promise<SyncResult> {
       message: err?.message || "Sync failed",
     };
   }
+}
+
+export async function deleteRemoteRecord(
+  table: "notes" | "todos" | "todo_lists",
+  syncId?: string
+): Promise<void> {
+  if (!syncId) return;
+  const supabase = getSupabaseClient();
+  if (!supabase) return;
+  const { data } = await supabase.auth.getUser();
+  if (!data.user) return;
+
+  const now = new Date().toISOString();
+  await supabase
+    .from(table)
+    .update({ deleted_at: now, updated_at: now })
+    .eq("id", syncId)
+    .eq("user_id", data.user.id);
 }
 
 export async function pushPublishedNoteToSupabase(note: Note): Promise<void> {

@@ -86,10 +86,14 @@ export async function ensureSeeded(): Promise<void> {
   if (typeof window === "undefined") return;
 
   try {
+    const alreadySeeded = localStorage.getItem("mynotes_seeded") === "true";
     const notesCount = await db.notes.count();
-    if (notesCount === 0) {
+    if (notesCount === 0 && !alreadySeeded) {
       await db.notes.bulkAdd(INITIAL_DEMO_NOTES);
+      localStorage.setItem("mynotes_seeded", "true");
       console.log("Database seeded with welcome note.");
+    } else if (notesCount > 0 && !alreadySeeded) {
+      localStorage.setItem("mynotes_seeded", "true");
     }
 
     const todoListsCount = await db.todoLists.count();
