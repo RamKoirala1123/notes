@@ -30,6 +30,7 @@ interface SidebarProps {
   notes: Note[];
   activeNoteId: number | null;
   onSelectNote: (note: Note) => void;
+  onOpenNotes: (ids: number[]) => void;
   onNewNote: (folder?: string) => void;
   selectedTag: string | null;
   onSelectTag: (tag: string | null) => void;
@@ -40,7 +41,7 @@ interface SidebarProps {
   onExportAll: () => void;
   onOpenSettings: () => void;
   onDeleteNote: (id: number) => void;
-  onMoveNoteToFolder?: (noteId: number, folder: string | undefined) => void;
+  onMoveNotesToFolder?: (noteIds: number[], folder: string | undefined) => void;
   isMobileOpen: boolean;
   onToggleMobile: () => void;
   activeView: "notes" | "todos" | "tags";
@@ -62,6 +63,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   activeNoteId,
   onSelectNote,
   onNewNote,
+  onOpenNotes,
   selectedTag,
   onSelectTag,
   searchQuery,
@@ -71,7 +73,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onExportAll,
   onOpenSettings,
   onDeleteNote,
-  onMoveNoteToFolder,
+  onMoveNotesToFolder,
   isMobileOpen,
   onToggleMobile,
   activeView,
@@ -195,6 +197,29 @@ export const Sidebar: React.FC<SidebarProps> = ({
   // Notes without a folder
   const unfiledNotes = filteredNotes.filter((n) => !n.folder || n.folder.trim() === "");
 
+  const [selectedIds, setSelectedIds] = useState<number[]>([]);
+  const anchorId = useRef<number | null>(null);
+  const visibleRows = folders.flatMap(folder =>
+    expandedFolders[folder] ? filteredNotes.filter(note => note.folder === folder) : []
+  ).concat(expandedFolders.__unfiled ? unfiledNotes : []);
+  const visibleIds = visibleRows.flatMap(note => note.id ?? []);
+  const selected = visibleIds.filter(id => selectedIds.includes(id));
+  const moveIds = (id: number) => selected.includes(id) ? selected : [id];
+
+  const selectRow = (note: Note, shift: boolean) => {
+    if (!note.id) return;
+    const start = visibleIds.indexOf(anchorId.current ?? activeNoteId ?? note.id);
+    const end = visibleIds.indexOf(note.id);
+    if (shift && start >= 0) {
+      anchorId.current = visibleIds[start];
+      setSelectedIds(visibleIds.slice(Math.min(start, end), Math.max(start, end) + 1));
+    } else {
+      anchorId.current = note.id;
+      setSelectedIds([note.id]);
+      onSelectNote(note);
+    }
+  };
+
   const toggleFolder = (folderName: string) => {
     setExpandedFolders((prev) => ({
       ...prev,
@@ -238,10 +263,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
           setDragOverFolder(null);
           if (dragExpandTimeoutRef.current) clearTimeout(dragExpandTimeoutRef.current);
         }}
-        onClick={() => onSelectNote(note)}
+        onClick={event => selectRow(note, event.shiftKey)}
+        title="Click to open, Shift-click to select a range"
+        data-note-id={note.id}
         className={`group relative flex items-center justify-between px-2.5 py-1.5 rounded-lg cursor-pointer transition-all text-xs select-none ${
           isBeingDragged
             ? "opacity-30 border border-dashed border-white/[0.2] bg-white/[0.02]"
+            : selected.length > 1 && selected.includes(note.id!)
+            ? "bg-indigo-500/20 text-indigo-100 ring-1 ring-inset ring-indigo-400/30"
             : isActive
             ? "bg-white/[0.08] text-white font-medium border-l-2 border-neutral-300 pl-2 shadow-xs"
             : "text-neutral-400 hover:bg-white/[0.04] hover:text-neutral-200"
@@ -296,7 +325,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   <button
                     key={f}
                     onClick={() => {
-                      if (note.id) onMoveNoteToFolder?.(note.id, f);
+                      if (note.id) onMoveNotesToFolder?.(moveIds(note.id), f);
                       setMovingNoteId(null);
                     }}
                     className={`w-full text-left px-2 py-1.5 rounded-lg hover:bg-indigo-600/20 hover:text-indigo-200 flex items-center justify-between text-[11px] transition-colors ${
@@ -309,7 +338,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 ))}
                 <button
                   onClick={() => {
-                    if (note.id) onMoveNoteToFolder?.(note.id, undefined);
+                    if (note.id) onMoveNotesToFolder?.(moveIds(note.id), undefined);
                     setMovingNoteId(null);
                   }}
                   className={`w-full text-left px-2 py-1.5 rounded-lg hover:bg-neutral-800 flex items-center justify-between text-[11px] text-neutral-400 transition-colors border-t border-neutral-800/60 mt-1 pt-1 ${
@@ -365,7 +394,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               if (isMobileOpen) onToggleMobile();
             }}
             className="px-2.5 py-1 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] text-neutral-200 hover:text-white border border-white/[0.08] transition-all flex items-center gap-1.5 text-xs font-medium"
-            title="Create New Note (⌘N)"
+            title={activeView === "todos" ? "Create New Note" : "Create New Note (Alt+N, or Ctrl+N in PWA)"}
           >
             <Plus className="w-3.5 h-3.5" />
             <span>New</span>
@@ -803,6 +832,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </div>
           </div>
 
+          {selected.length > 1 && (
+            <div className="flex items-center justify-between rounded-lg bg-indigo-500/10 px-2.5 py-1.5 text-xs">
+              <span aria-live="polite">{selected.length} selected</span>
+              <button className="text-indigo-300 hover:underline" onClick={() => {
+                onOpenNotes(selected);
+                setSelectedIds([]);
+              }}>Open in tabs</button>
+            </div>
+          )}
+
           {/* Inline New Folder Creation Form */}
           {isCreatingFolder && (
             <div className="px-1 py-1">
@@ -886,10 +925,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   e.preventDefault();
                   const noteIdStr = e.dataTransfer.getData("text/plain");
                   const noteId = Number(noteIdStr);
-                  if (noteId && onMoveNoteToFolder) {
-                    const targetNote = notes.find((n) => n.id === noteId);
-                    if (targetNote && targetNote.folder !== folderName) {
-                      onMoveNoteToFolder(noteId, folderName);
+                  if (noteId && onMoveNotesToFolder) {
+                    if (draggedNoteId === noteId) {
+                      onMoveNotesToFolder(moveIds(noteId), folderName);
                       setExpandedFolders((prev) => ({ ...prev, [folderName]: true }));
                     }
                   }
@@ -1008,10 +1046,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   e.preventDefault();
                   const noteIdStr = e.dataTransfer.getData("text/plain");
                   const noteId = Number(noteIdStr);
-                  if (noteId && onMoveNoteToFolder) {
-                    const targetNote = notes.find((n) => n.id === noteId);
-                    if (targetNote && targetNote.folder) {
-                      onMoveNoteToFolder(noteId, undefined);
+                  if (noteId && onMoveNotesToFolder) {
+                    if (draggedNoteId === noteId) {
+                      onMoveNotesToFolder(moveIds(noteId), undefined);
                       setExpandedFolders((prev) => ({ ...prev, __unfiled: true }));
                     }
                   }

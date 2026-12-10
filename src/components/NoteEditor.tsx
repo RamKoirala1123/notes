@@ -1,8 +1,10 @@
 "use client";
 
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useRef, useCallback } from "react";
+import type { Editor } from "@tiptap/core";
 import { Note } from "@/lib/types";
 import { generateSlug, extractTitle, extractInlineTags, downloadFile, formatNoteToMarkdown, toggleTaskInContent } from "@/lib/markdown";
+import dynamic from "next/dynamic";
 import { MarkdownRenderer } from "./MarkdownRenderer";
 import { getCaretCoordinates } from "@/lib/caret-coordinates";
 import { SlashCommandMenu, SLASH_COMMANDS, SlashCommand } from "./SlashCommandMenu";
@@ -10,11 +12,11 @@ import { FloatingSelectionToolbar, SelectionAction } from "./FloatingSelectionTo
 import {
   Globe,
   Download,
+  Printer,
   Folder,
   ChevronDown,
   Edit3,
   Columns,
-  Eye,
   CheckCircle2,
   Bold,
   Italic,
@@ -30,23 +32,28 @@ import {
   Code,
   Code2,
   Minus,
-  SlidersHorizontal,
   MoreVertical,
 } from "lucide-react";
 
+const RichNoteEditor = dynamic(() => import("./RichNoteEditor"), {
+  ssr: false,
+  loading: () => <p className="py-4 text-sm text-neutral-400">Opening editor…</p>,
+});
+
 interface NoteEditorProps {
+  saveRef?: React.Ref<() => void>;
   note: Note;
-  onSave: (updated: Note) => void;
+  onSave: (updated: Note) => Promise<void>;
   onOpenPublish: (note: Note) => void;
   availableTags?: string[];
   folders?: string[];
-  viewMode?: "split" | "edit" | "preview";
-  onViewModeChange?: (mode: "split" | "edit" | "preview") => void;
-  onTogglePreview?: () => void;
+  viewMode?: "split" | "edit";
+  onViewModeChange?: (mode: "split" | "edit") => void;
   onShowToast?: (msg: string) => void;
 }
 
 export const NoteEditor: React.FC<NoteEditorProps> = ({
+  saveRef,
   note,
   onSave,
   onOpenPublish,
@@ -54,7 +61,6 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
   folders = ["Work", "Home"],
   viewMode: controlledViewMode,
   onViewModeChange,
-  onTogglePreview,
   onShowToast,
 }) => {
   const [title, setTitle] = useState(note.title);
@@ -99,49 +105,123 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
 
   const [tagInput, setTagInput] = useState("");
   const [isTagSuggestionsOpen, setIsTagSuggestionsOpen] = useState(false);
-  const [internalViewMode, setInternalViewMode] = useState<"split" | "edit" | "preview">("split");
+  const [internalViewMode, setInternalViewMode] = useState<"split" | "edit">("split");
   const [isSaved, setIsSaved] = useState(true);
-  const [showToolbar, setShowToolbar] = useState<boolean>(() => {
-    if (typeof window !== "undefined") {
-      const saved = localStorage.getItem("mynotes_show_toolbar");
-      if (saved !== null) return saved === "true";
-    }
-    return false;
-  });
-
-  const toggleToolbar = () => {
-    setShowToolbar((prev) => {
-      const next = !prev;
-      try {
-        localStorage.setItem("mynotes_show_toolbar", String(next));
-      } catch { }
-      return next;
-    });
-  };
-
-  const [isMobileScreen, setIsMobileScreen] = useState(false);
-
-  useEffect(() => {
-    const checkMobile = () => {
-      setIsMobileScreen(window.innerWidth < 768);
-    };
-    checkMobile();
-    window.addEventListener("resize", checkMobile);
-    return () => window.removeEventListener("resize", checkMobile);
+  const [richEditor, setRichEditor] = useState<Editor | null>(null);
+  const handleRichEditorReady = useCallback((editor: Editor | null) => {
+    setRichEditor(editor);
   }, []);
 
-  const rawViewMode = controlledViewMode ?? internalViewMode;
-  const viewMode = (isMobileScreen && rawViewMode === "split") ? "edit" : rawViewMode;
+  const [richActive, setRichActive] = useState({
+    bold: false,
+    italic: false,
+    strike: false,
+    h1: false,
+    h2: false,
+    h3: false,
+    taskList: false,
+    bulletList: false,
+    orderedList: false,
+    link: false,
+    blockquote: false,
+    code: false,
+    codeBlock: false,
+  });
 
-  const setViewMode = (mode: "split" | "edit" | "preview" | ((prev: "split" | "edit" | "preview") => "split" | "edit" | "preview")) => {
-    const resolvedMode = typeof mode === "function" ? mode(viewMode) : mode;
-    setInternalViewMode(resolvedMode);
-    onViewModeChange?.(resolvedMode);
+  useEffect(() => {
+    if (!richEditor) return;
+    const syncActive = () => {
+      setRichActive({
+        bold: richEditor.isActive("bold"),
+        italic: richEditor.isActive("italic"),
+        strike: richEditor.isActive("strike"),
+        h1: richEditor.isActive("heading", { level: 1 }),
+        h2: richEditor.isActive("heading", { level: 2 }),
+        h3: richEditor.isActive("heading", { level: 3 }),
+        taskList: richEditor.isActive("taskList"),
+        bulletList: richEditor.isActive("bulletList"),
+        orderedList: richEditor.isActive("orderedList"),
+        link: richEditor.isActive("link"),
+        blockquote: richEditor.isActive("blockquote"),
+        code: richEditor.isActive("code"),
+        codeBlock: richEditor.isActive("codeBlock"),
+      });
+    };
+    syncActive();
+    richEditor.on("transaction", syncActive);
+    richEditor.on("selectionUpdate", syncActive);
+    return () => {
+      richEditor.off("transaction", syncActive);
+      richEditor.off("selectionUpdate", syncActive);
+    };
+  }, [richEditor]);
+
+  // Interactive MS Word-style Table Grid Picker state
+  const [isTablePickerOpen, setIsTablePickerOpen] = useState(false);
+  const [tablePickerPos, setTablePickerPos] = useState({ top: 0, left: 0 });
+  const [hoveredGrid, setHoveredGrid] = useState({ rows: 3, cols: 3 });
+  const [isDraggingGrid, setIsDraggingGrid] = useState(false);
+  const tableButtonRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (!isTablePickerOpen) return;
+    const handlePointerUpGlobal = () => setIsDraggingGrid(false);
+    const handleOutside = (e: MouseEvent) => {
+      const target = e.target as HTMLElement;
+      if (
+        !target.closest?.(".table-grid-picker") &&
+        !tableButtonRef.current?.contains(target)
+      ) {
+        setIsTablePickerOpen(false);
+      }
+    };
+    const handleEscape = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setIsTablePickerOpen(false);
+    };
+    window.addEventListener("pointerup", handlePointerUpGlobal);
+    window.addEventListener("mousedown", handleOutside);
+    window.addEventListener("keydown", handleEscape);
+    return () => {
+      window.removeEventListener("pointerup", handlePointerUpGlobal);
+      window.removeEventListener("mousedown", handleOutside);
+      window.removeEventListener("keydown", handleEscape);
+    };
+  }, [isTablePickerOpen]);
+
+  const handleInsertTable = (rows: number, cols: number) => {
+    const safeRows = Math.max(1, rows);
+    const safeCols = Math.max(1, cols);
+    if (viewMode === "edit") {
+      richEditor?.chain().focus().insertTable({ rows: safeRows, cols: safeCols, withHeaderRow: true }).run();
+    } else {
+      const header = `| ${Array.from({ length: safeCols }, (_, i) => `Header ${i + 1}`).join(" | ")} |`;
+      const sep = `| ${Array.from({ length: safeCols }, () => "---").join(" | ")} |`;
+      const bodyRow = `| ${Array.from({ length: safeCols }, (_, i) => `Cell ${i + 1}`).join(" | ")} |`;
+      const bodyRows = Array.from({ length: Math.max(1, safeRows - 1) }, () => bodyRow);
+      handleInsertText(`\n${[header, sep, ...bodyRows].join("\n")}\n\n`);
+    }
+    setIsTablePickerOpen(false);
+    setIsDraggingGrid(false);
+  };
+
+  const toolbarBtnClass = (active = false, padding = "p-1.5") =>
+    `${padding} rounded-md transition-colors border ${
+      active
+        ? "bg-indigo-600/30 text-indigo-200 border-indigo-500/50 shadow-xs"
+        : "border-transparent text-neutral-400 hover:text-white hover:bg-white/[0.08]"
+    }`;
+
+  const viewMode = controlledViewMode ?? internalViewMode;
+  const setViewMode = (mode: "split" | "edit") => {
+    setInternalViewMode(mode);
+    onViewModeChange?.(mode);
+    setIsSlashOpen(false);
+    setIsSelectionToolbarOpen(false);
   };
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const titleInputRef = useRef<HTMLInputElement>(null);
-  const previousEditModeRef = useRef<"split" | "edit">("split");
+
 
   // Keep latest data in ref for shortcuts
   const latestDataRef = useRef({ title, content, tags, note, viewMode, folder });
@@ -185,16 +265,13 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
     return () => window.removeEventListener("mousedown", handleOutsideClick);
   }, []);
 
-  // Focus textarea when switching back to split or edit mode
   useEffect(() => {
-    if (viewMode === "split" || viewMode === "edit") {
-      setTimeout(() => {
-        textareaRef.current?.focus();
-      }, 50);
-    }
+    if (viewMode === "split") textareaRef.current?.focus();
   }, [viewMode]);
 
-  const handleSave = () => {
+  useEffect(() => setFolder(note.folder), [note.folder]);
+
+  const handleSave = async () => {
     const { title: curTitle, content: curContent, tags: curTags, note: curNote, folder: curFolder } = latestDataRef.current;
     const derivedSlug = curNote.slug || generateSlug(curTitle || "Untitled");
     const derivedTitle = curTitle.trim() || extractTitle(curContent, "Untitled Note");
@@ -211,25 +288,48 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
       updated_at: new Date().toISOString(),
     };
 
-    onSave(updatedNote);
-    setIsSaved(true);
-  };
-
-  const handleManualSave = () => {
-    handleSave();
-    onShowToast?.("Note saved! (⌘S)");
-  };
-
-  // Auto-save debounce effect
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      if (title !== note.title || content !== note.content || tags !== note.tags || folder !== note.folder) {
-        handleSave();
+    try {
+      await onSave(updatedNote);
+      const latest = latestDataRef.current;
+      if (latest.title === curTitle && latest.content === curContent && latest.tags === curTags && latest.folder === curFolder) {
+        setIsSaved(true);
       }
-    }, 600);
+      return true;
+    } catch (error) {
+      console.error("Failed to save note", error);
+      setIsSaved(false);
+      onShowToast?.("Could not save note. Please try again.");
+      return false;
+    }
+  };
 
-    return () => clearTimeout(timer);
-  }, [title, content, tags, folder]);
+  const handleManualSave = async () => {
+    if (await handleSave()) onShowToast?.("Note saved!");
+  };
+
+  React.useImperativeHandle(saveRef, () => handleManualSave);
+
+  // Flush a pending edit when a tab closes or another workspace replaces this editor.
+  const pendingSave = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => {
+    return () => {
+      if (pendingSave.current !== null) {
+        clearTimeout(pendingSave.current);
+        pendingSave.current = null;
+        void handleSave();
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (pendingSave.current !== null) clearTimeout(pendingSave.current);
+    pendingSave.current = null;
+    if (isSaved) return;
+    pendingSave.current = setTimeout(() => {
+      pendingSave.current = null;
+      void handleSave();
+    }, 600);
+  }, [title, content, tags, folder, isSaved]);
 
   // Keyboard Shortcuts (⌘S: Save Note)
   useEffect(() => {
@@ -238,14 +338,26 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
       if ((e.metaKey || e.ctrlKey) && (e.key.toLowerCase() === "s" || e.code === "KeyS")) {
         e.preventDefault();
         e.stopPropagation();
-        handleSave();
-        onShowToast?.("Note saved! (⌘S)");
+        handleManualSave();
       }
     };
 
     window.addEventListener("keydown", handleKeyDown, { capture: true });
     return () => window.removeEventListener("keydown", handleKeyDown, { capture: true });
   }, []);
+
+  // The workspace handles its global shortcut. Standalone note pages own theirs.
+  useEffect(() => {
+    if (controlledViewMode !== undefined) return;
+    const toggle = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "p") {
+        event.preventDefault();
+        setViewMode(viewMode === "split" ? "edit" : "split");
+      }
+    };
+    window.addEventListener("keydown", toggle);
+    return () => window.removeEventListener("keydown", toggle);
+  }, [controlledViewMode, viewMode]);
 
   const handleInsertText = (before: string, after: string = "") => {
     const textarea = textareaRef.current;
@@ -737,18 +849,6 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
         return;
       }
     }
-    // Preview toggle shortcut: ⌘P / Ctrl+P
-    if ((e.metaKey || e.ctrlKey) && (e.key.toLowerCase() === "p" || e.code === "KeyP")) {
-      e.preventDefault();
-      e.stopPropagation();
-      if (onTogglePreview) {
-        onTogglePreview();
-      } else {
-        setViewMode(viewMode === "preview" ? "split" : "preview");
-      }
-      return;
-    }
-
     // Bold shortcut: ⌘B / Ctrl+B
     if ((e.metaKey || e.ctrlKey) && (e.key.toLowerCase() === "b" || e.code === "KeyB")) {
       e.preventDefault();
@@ -1288,7 +1388,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
                   onClick={() => {
                     setFolder(undefined);
                     setIsFolderMenuOpen(false);
-                    onSave({ ...note, folder: undefined });
+                    setIsSaved(false);
                   }}
                   className={`w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-neutral-800 flex items-center justify-between text-xs transition-colors ${!folder ? "text-white font-medium bg-neutral-800/50" : "text-neutral-400"
                     }`}
@@ -1303,7 +1403,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
                     onClick={() => {
                       setFolder(f);
                       setIsFolderMenuOpen(false);
-                      onSave({ ...note, folder: f });
+                      setIsSaved(false);
                     }}
                     className={`w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-neutral-800 flex items-center justify-between text-xs transition-colors ${folder === f ? "text-white font-medium bg-neutral-800/50" : "text-neutral-400"
                       }`}
@@ -1343,7 +1443,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
 
         {/* Right: View Mode Toggle & Subtle Actions */}
         <div className="flex items-center gap-1 sm:gap-2 shrink-0">
-          {/* Segmented View Mode (Edit & Preview on Mobile, Split on Desktop) */}
+          {/* Editor mode */}
           <div className="flex items-center p-0.5 rounded-lg bg-white/[0.06] border border-white/[0.08] text-xs shadow-xs shrink-0">
             <button
               onClick={() => setViewMode("edit")}
@@ -1352,54 +1452,29 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
                   ? "bg-indigo-600 text-white shadow-xs"
                   : "text-neutral-400 hover:text-neutral-200"
               }`}
-              title="Edit Mode"
+              aria-pressed={viewMode === "edit"}
+              title="Formatted Edit (Ctrl+P)"
             >
               <Edit3 className="w-3.5 h-3.5 shrink-0" />
               <span>Edit</span>
             </button>
 
-            {/* Split View Button (Hidden on Mobile) */}
             <button
               onClick={() => setViewMode("split")}
-              className={`hidden md:flex px-2.5 py-1 rounded-md items-center gap-1.5 transition-all text-xs font-medium ${
+              className={`flex px-2.5 py-1 rounded-md items-center gap-1.5 transition-all text-xs font-medium ${
                 viewMode === "split"
                   ? "bg-indigo-600 text-white shadow-xs"
                   : "text-neutral-400 hover:text-neutral-200"
               }`}
-              title="Split View Mode"
+              aria-pressed={viewMode === "split"}
+              title="Markdown and live preview (Ctrl+P)"
             >
               <Columns className="w-3.5 h-3.5 shrink-0" />
               <span>Split</span>
             </button>
 
-            <button
-              onClick={onTogglePreview || (() => setViewMode(viewMode === "preview" ? (isMobileScreen ? "edit" : "split") : "preview"))}
-              className={`px-2.5 py-1 sm:px-3 sm:py-1 rounded-md flex items-center gap-1.5 transition-all text-xs font-medium ${
-                viewMode === "preview"
-                  ? "bg-indigo-600 text-white shadow-xs"
-                  : "text-neutral-400 hover:text-neutral-200"
-              }`}
-              title="Preview Mode (Ctrl+P)"
-            >
-              <Eye className="w-3.5 h-3.5 shrink-0" />
-              <span>Preview</span>
-            </button>
-          </div>
 
-          {/* Desktop Toolbar Toggle */}
-          {viewMode !== "preview" && (
-            <button
-              onClick={toggleToolbar}
-              className={`hidden sm:flex p-1.5 sm:px-2.5 sm:py-1 rounded-md text-xs font-medium items-center gap-1.5 transition-all border ${showToolbar
-                ? "bg-white/[0.1] text-white border-white/[0.18] shadow-xs"
-                : "bg-white/[0.03] text-neutral-400 hover:text-neutral-200 border-white/[0.06] hover:bg-white/[0.06]"
-                }`}
-              title={showToolbar ? "Hide Formatting Toolbar" : "Show Formatting Toolbar"}
-            >
-              <SlidersHorizontal className="w-3.5 h-3.5" />
-              <span className="hidden md:inline">{showToolbar ? "Hide Toolbar" : "Toolbar"}</span>
-            </button>
-          )}
+          </div>
 
           {/* Desktop Divider */}
           <div className="h-4 w-px bg-white/[0.08] mx-0.5 sm:mx-1 hidden sm:block" />
@@ -1416,6 +1491,11 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
             >
               <Globe className="w-3.5 h-3.5" />
               <span className="hidden md:inline">{note.is_published ? "Published" : "Publish"}</span>
+            </button>
+
+            <button type="button" onClick={() => window.print()} aria-label="Print note" title="Print note"
+              className="rounded-lg border border-white/[0.06] p-1.5 text-neutral-400 hover:bg-white/[0.06] hover:text-white">
+              <Printer className="h-3.5 w-3.5" />
             </button>
 
             <button
@@ -1440,20 +1520,6 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
 
             {isMoreMenuOpen && (
               <div className="absolute right-0 top-full mt-1.5 w-48 bg-neutral-900 border border-neutral-800 rounded-xl shadow-2xl z-50 p-1 text-xs backdrop-blur-xl">
-                {viewMode !== "preview" && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      toggleToolbar();
-                      setIsMoreMenuOpen(false);
-                    }}
-                    className="w-full text-left px-3 py-2 rounded-lg hover:bg-neutral-800 text-neutral-300 flex items-center gap-2 transition-colors"
-                  >
-                    <SlidersHorizontal className="w-3.5 h-3.5 text-neutral-400" />
-                    <span>{showToolbar ? "Hide Formatting Toolbar" : "Show Formatting Toolbar"}</span>
-                  </button>
-                )}
-
                 <button
                   type="button"
                   onClick={() => {
@@ -1464,6 +1530,13 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
                 >
                   <Globe className="w-3.5 h-3.5 text-neutral-400" />
                   <span>{note.is_published ? "Published (Manage)" : "Publish to Web"}</span>
+                </button>
+
+                <button type="button" onClick={() => {
+                  setIsMoreMenuOpen(false);
+                  window.print();
+                }} className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs text-neutral-300 hover:bg-neutral-800">
+                  <Printer className="h-3.5 w-3.5" />Print note
                 </button>
 
                 <button
@@ -1483,202 +1556,347 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
         </div>
       </div>
 
-      {/* Optional Collapsible Formatting Toolbar (Hide / Unhide) */}
-      {showToolbar && viewMode !== "preview" && (
-        <div className="h-10 border-b border-white/[0.06] bg-[#0c0d10]/90 backdrop-blur-xl px-5 sm:px-8 flex items-center gap-1 text-xs overflow-x-auto shrink-0 select-none">
-          {/* Bold, Italic, Strike */}
-          <button
-            type="button"
-            onClick={() => handleInsertText("**", "**")}
-            className="p-1.5 rounded-md hover:bg-white/[0.08] text-neutral-400 hover:text-white transition-colors"
-            title="Bold (**text**)"
-          >
-            <Bold className="w-3.5 h-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={() => handleInsertText("*", "*")}
-            className="p-1.5 rounded-md hover:bg-white/[0.08] text-neutral-400 hover:text-white transition-colors"
-            title="Italic (*text*)"
-          >
-            <Italic className="w-3.5 h-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={() => handleInsertText("~~", "~~")}
-            className="p-1.5 rounded-md hover:bg-white/[0.08] text-neutral-400 hover:text-white transition-colors"
-            title="Strikethrough (~~text~~)"
-          >
-            <Strikethrough className="w-3.5 h-3.5" />
-          </button>
+      {/* Unified Formatting Toolbar (always visible in both Split and Edit modes) */}
+      <div
+        role="group"
+        aria-label="Formatting toolbar"
+        className="h-10 border-b border-white/[0.06] bg-[#0c0d10]/90 backdrop-blur-xl px-5 sm:px-8 flex items-center gap-1 text-xs overflow-x-auto shrink-0 select-none"
+      >
+        {/* Bold, Italic, Strike */}
+        <button
+          type="button"
+          aria-pressed={viewMode === "edit" && richActive.bold}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() =>
+            viewMode === "edit"
+              ? richEditor?.chain().focus().toggleBold().run()
+              : handleInsertText("**", "**")
+          }
+          className={toolbarBtnClass(viewMode === "edit" && richActive.bold)}
+          title="Bold (**text**)"
+        >
+          <Bold className="w-3.5 h-3.5" />
+        </button>
+        <button
+          type="button"
+          aria-pressed={viewMode === "edit" && richActive.italic}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() =>
+            viewMode === "edit"
+              ? richEditor?.chain().focus().toggleItalic().run()
+              : handleInsertText("*", "*")
+          }
+          className={toolbarBtnClass(viewMode === "edit" && richActive.italic)}
+          title="Italic (*text*)"
+        >
+          <Italic className="w-3.5 h-3.5" />
+        </button>
+        <button
+          type="button"
+          aria-pressed={viewMode === "edit" && richActive.strike}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() =>
+            viewMode === "edit"
+              ? richEditor?.chain().focus().toggleStrike().run()
+              : handleInsertText("~~", "~~")
+          }
+          className={toolbarBtnClass(viewMode === "edit" && richActive.strike)}
+          title="Strikethrough (~~text~~)"
+        >
+          <Strikethrough className="w-3.5 h-3.5" />
+        </button>
 
-          <div className="h-4 w-px bg-white/[0.08] mx-1 shrink-0" />
+        <div className="h-4 w-px bg-white/[0.08] mx-1 shrink-0" />
 
-          {/* Headings */}
-          <button
-            type="button"
-            onClick={() => handleToggleHeading(1)}
-            className="px-1.5 py-0.5 rounded-md hover:bg-white/[0.08] text-neutral-400 hover:text-white transition-colors font-bold text-[11px]"
-            title="Heading 1 (#)"
-          >
-            H1
-          </button>
-          <button
-            type="button"
-            onClick={() => handleToggleHeading(2)}
-            className="px-1.5 py-0.5 rounded-md hover:bg-white/[0.08] text-neutral-400 hover:text-white transition-colors font-bold text-[11px]"
-            title="Heading 2 (##)"
-          >
-            H2
-          </button>
-          <button
-            type="button"
-            onClick={() => handleToggleHeading(3)}
-            className="px-1.5 py-0.5 rounded-md hover:bg-white/[0.08] text-neutral-400 hover:text-white transition-colors font-bold text-[11px]"
-            title="Heading 3 (###)"
-          >
-            H3
-          </button>
+        {/* Headings */}
+        <button
+          type="button"
+          aria-pressed={viewMode === "edit" && richActive.h1}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() =>
+            viewMode === "edit"
+              ? richEditor?.chain().focus().toggleHeading({ level: 1 }).run()
+              : handleToggleHeading(1)
+          }
+          className={`${toolbarBtnClass(viewMode === "edit" && richActive.h1, "px-1.5 py-0.5")} font-bold text-[11px]`}
+          title="Heading 1 (#)"
+        >
+          H1
+        </button>
+        <button
+          type="button"
+          aria-pressed={viewMode === "edit" && richActive.h2}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() =>
+            viewMode === "edit"
+              ? richEditor?.chain().focus().toggleHeading({ level: 2 }).run()
+              : handleToggleHeading(2)
+          }
+          className={`${toolbarBtnClass(viewMode === "edit" && richActive.h2, "px-1.5 py-0.5")} font-bold text-[11px]`}
+          title="Heading 2 (##)"
+        >
+          H2
+        </button>
+        <button
+          type="button"
+          aria-pressed={viewMode === "edit" && richActive.h3}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() =>
+            viewMode === "edit"
+              ? richEditor?.chain().focus().toggleHeading({ level: 3 }).run()
+              : handleToggleHeading(3)
+          }
+          className={`${toolbarBtnClass(viewMode === "edit" && richActive.h3, "px-1.5 py-0.5")} font-bold text-[11px]`}
+          title="Heading 3 (###)"
+        >
+          H3
+        </button>
 
-          <div className="h-4 w-px bg-white/[0.08] mx-1 shrink-0" />
+        <div className="h-4 w-px bg-white/[0.08] mx-1 shrink-0" />
 
-          {/* Lists */}
-          <button
-            type="button"
-            onClick={() => handleToggleList("task")}
-            className="p-1.5 rounded-md hover:bg-white/[0.08] text-neutral-400 hover:text-white transition-colors"
-            title="Task Checklist (- [ ])"
-          >
-            <CheckSquare className="w-3.5 h-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={() => handleToggleList("bullet")}
-            className="p-1.5 rounded-md hover:bg-white/[0.08] text-neutral-400 hover:text-white transition-colors"
-            title="Bullet List (-)"
-          >
-            <List className="w-3.5 h-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={() => handleToggleList("number")}
-            className="p-1.5 rounded-md hover:bg-white/[0.08] text-neutral-400 hover:text-white transition-colors"
-            title="Numbered List (1.)"
-          >
-            <ListOrdered className="w-3.5 h-3.5" />
-          </button>
+        {/* Lists */}
+        <button
+          type="button"
+          aria-pressed={viewMode === "edit" && richActive.taskList}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() =>
+            viewMode === "edit"
+              ? richEditor?.chain().focus().toggleTaskList().run()
+              : handleToggleList("task")
+          }
+          className={toolbarBtnClass(viewMode === "edit" && richActive.taskList)}
+          title="Task Checklist (- [ ])"
+        >
+          <CheckSquare className="w-3.5 h-3.5" />
+        </button>
+        <button
+          type="button"
+          aria-pressed={viewMode === "edit" && richActive.bulletList}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() =>
+            viewMode === "edit"
+              ? richEditor?.chain().focus().toggleBulletList().run()
+              : handleToggleList("bullet")
+          }
+          className={toolbarBtnClass(viewMode === "edit" && richActive.bulletList)}
+          title="Bullet List (-)"
+        >
+          <List className="w-3.5 h-3.5" />
+        </button>
+        <button
+          type="button"
+          aria-pressed={viewMode === "edit" && richActive.orderedList}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() =>
+            viewMode === "edit"
+              ? richEditor?.chain().focus().toggleOrderedList().run()
+              : handleToggleList("number")
+          }
+          className={toolbarBtnClass(viewMode === "edit" && richActive.orderedList)}
+          title="Numbered List (1.)"
+        >
+          <ListOrdered className="w-3.5 h-3.5" />
+        </button>
 
-          <div className="h-4 w-px bg-white/[0.08] mx-1 shrink-0" />
+        <div className="h-4 w-px bg-white/[0.08] mx-1 shrink-0" />
 
-          {/* Insert Elements */}
-          <button
-            type="button"
-            onClick={() => handleInsertText("\n| Header 1 | Header 2 |\n| -------- | -------- |\n| Cell 1   | Cell 2   |\n\n")}
-            className="p-1.5 rounded-md hover:bg-white/[0.08] text-neutral-400 hover:text-white transition-colors"
-            title="Insert Table"
-          >
-            <Table className="w-3.5 h-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={() => handleInsertText("[", "](https://)")}
-            className="p-1.5 rounded-md hover:bg-white/[0.08] text-neutral-400 hover:text-white transition-colors"
-            title="Insert Link [title](url)"
-          >
-            <Link2 className="w-3.5 h-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={() => handleInsertText("[[", "]]")}
-            className="px-1.5 py-0.5 rounded-md hover:bg-white/[0.08] text-neutral-400 hover:text-white transition-colors font-mono text-[11px]"
-            title="Wikilink [[note]]"
-          >
-            [[ ]]
-          </button>
-          <button
-            type="button"
-            onClick={() => handleInsertText("![Alt text](", ")")}
-            className="p-1.5 rounded-md hover:bg-white/[0.08] text-neutral-400 hover:text-white transition-colors"
-            title="Insert Image (![alt](url))"
-          >
-            <ImageIcon className="w-3.5 h-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={handleToggleBlockquote}
-            className="p-1.5 rounded-md hover:bg-white/[0.08] text-neutral-400 hover:text-white transition-colors"
-            title="Blockquote (>)"
-          >
-            <Quote className="w-3.5 h-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={() => handleInsertText("> [!NOTE]\n> ")}
-            className="px-1.5 py-0.5 rounded-md hover:bg-white/[0.08] text-neutral-400 hover:text-white transition-colors text-[11px] font-medium"
-            title="Callout Box"
-          >
-            Callout
-          </button>
+        {/* Insert Elements */}
+        <button
+          ref={tableButtonRef}
+          type="button"
+          aria-expanded={isTablePickerOpen}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => {
+            if (isTablePickerOpen) {
+              setIsTablePickerOpen(false);
+              return;
+            }
+            const rect = tableButtonRef.current?.getBoundingClientRect();
+            if (rect) {
+              setTablePickerPos({
+                top: rect.bottom + 6,
+                left: Math.min(rect.left, window.innerWidth - 220),
+              });
+            }
+            setHoveredGrid({ rows: 3, cols: 3 });
+            setIsTablePickerOpen(true);
+          }}
+          className={toolbarBtnClass(isTablePickerOpen)}
+          title="Insert Table (select rows × columns)"
+        >
+          <Table className="w-3.5 h-3.5" />
+        </button>
+        <button
+          type="button"
+          aria-pressed={viewMode === "edit" && richActive.link}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => {
+            if (viewMode === "edit") {
+              if (!richEditor) return;
+              const prevUrl = richEditor.getAttributes("link").href as string | undefined;
+              const url = window.prompt("Enter link URL:", prevUrl || "https://");
+              if (url === null) return;
+              if (url === "") {
+                richEditor.chain().focus().extendMarkRange("link").unsetLink().run();
+              } else if (richEditor.state.selection.empty) {
+                richEditor.chain().focus().insertContent(`<a href="${url}">${url}</a>`).run();
+              } else {
+                richEditor.chain().focus().extendMarkRange("link").setLink({ href: url }).run();
+              }
+            } else {
+              handleInsertText("[", "](https://)");
+            }
+          }}
+          className={toolbarBtnClass(viewMode === "edit" && richActive.link)}
+          title="Insert Link [title](url)"
+        >
+          <Link2 className="w-3.5 h-3.5" />
+        </button>
+        <button
+          type="button"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() =>
+            viewMode === "edit"
+              ? richEditor?.chain().focus().insertContent("[[note]]").run()
+              : handleInsertText("[[", "]]")
+          }
+          className="px-1.5 py-0.5 rounded-md hover:bg-white/[0.08] text-neutral-400 hover:text-white transition-colors font-mono text-[11px]"
+          title="Wikilink [[note]]"
+        >
+          [[ ]]
+        </button>
+        <button
+          type="button"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => {
+            if (viewMode === "edit") {
+              if (!richEditor) return;
+              const url = window.prompt("Enter image URL:", "https://");
+              if (url) richEditor.chain().focus().setImage({ src: url }).run();
+            } else {
+              handleInsertText("![Alt text](", ")");
+            }
+          }}
+          className="p-1.5 rounded-md hover:bg-white/[0.08] text-neutral-400 hover:text-white transition-colors"
+          title="Insert Image (![alt](url))"
+        >
+          <ImageIcon className="w-3.5 h-3.5" />
+        </button>
+        <button
+          type="button"
+          aria-pressed={viewMode === "edit" && richActive.blockquote}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() =>
+            viewMode === "edit"
+              ? richEditor?.chain().focus().toggleBlockquote().run()
+              : handleToggleBlockquote()
+          }
+          className={toolbarBtnClass(viewMode === "edit" && richActive.blockquote)}
+          title="Blockquote (>)"
+        >
+          <Quote className="w-3.5 h-3.5" />
+        </button>
+        <button
+          type="button"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() =>
+            viewMode === "edit"
+              ? richEditor?.chain().focus().insertContent({ type: "sourceBlock", attrs: { source: "> [!NOTE]\n> Callout text" } }).run()
+              : handleInsertText("> [!NOTE]\n> ")
+          }
+          className="px-1.5 py-0.5 rounded-md hover:bg-white/[0.08] text-neutral-400 hover:text-white transition-colors text-[11px] font-medium"
+          title="Callout Box"
+        >
+          Callout
+        </button>
 
-          <div className="h-4 w-px bg-white/[0.08] mx-1 shrink-0" />
+        <div className="h-4 w-px bg-white/[0.08] mx-1 shrink-0" />
 
-          {/* Code, Math, Mermaid */}
-          <button
-            type="button"
-            onClick={() => handleInsertText("`", "`")}
-            className="p-1.5 rounded-md hover:bg-white/[0.08] text-neutral-400 hover:text-white transition-colors font-mono text-[11px]"
-            title="Inline Code (`code`)"
-          >
-            <Code className="w-3.5 h-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={() => handleInsertText("\n```javascript\n// Write code here\n```\n")}
-            className="p-1.5 rounded-md hover:bg-white/[0.08] text-neutral-400 hover:text-white transition-colors"
-            title="Code Block (```)"
-          >
-            <Code2 className="w-3.5 h-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={() => handleInsertText("$\\sqrt{x}$")}
-            className="px-1.5 py-0.5 rounded-md hover:bg-white/[0.08] text-neutral-400 hover:text-white transition-colors font-mono text-[11px]"
-            title="Inline Math ($...$)"
-          >
-            √x
-          </button>
-          <button
-            type="button"
-            onClick={() => handleInsertText("$$\n", "\n$$")}
-            className="px-1.5 py-0.5 rounded-md hover:bg-white/[0.08] text-neutral-400 hover:text-white transition-colors font-mono text-[11px]"
-            title="LaTeX Block Math ($$)"
-          >
-            $$
-          </button>
-          <button
-            type="button"
-            onClick={() => handleInsertText("```mermaid\ngraph TD\n    A[Start] --> B[Finish]\n```\n")}
-            className="px-1.5 py-0.5 rounded-md hover:bg-white/[0.08] text-neutral-400 hover:text-white transition-colors text-[11px]"
-            title="Mermaid Diagram"
-          >
-            Diagram
-          </button>
-          <button
-            type="button"
-            onClick={() => handleInsertText("\n---\n")}
-            className="p-1.5 rounded-md hover:bg-white/[0.08] text-neutral-400 hover:text-white transition-colors"
-            title="Divider (---)"
-          >
-            <Minus className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      )}
+        {/* Code, Math, Mermaid */}
+        <button
+          type="button"
+          aria-pressed={viewMode === "edit" && richActive.code}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() =>
+            viewMode === "edit"
+              ? richEditor?.chain().focus().toggleCode().run()
+              : handleInsertText("`", "`")
+          }
+          className={`${toolbarBtnClass(viewMode === "edit" && richActive.code)} font-mono text-[11px]`}
+          title="Inline Code (`code`)"
+        >
+          <Code className="w-3.5 h-3.5" />
+        </button>
+        <button
+          type="button"
+          aria-pressed={viewMode === "edit" && richActive.codeBlock}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() =>
+            viewMode === "edit"
+              ? richEditor?.chain().focus().toggleCodeBlock().run()
+              : handleInsertText("\n```javascript\n// Write code here\n```\n")
+          }
+          className={toolbarBtnClass(viewMode === "edit" && richActive.codeBlock)}
+          title="Code Block (```)"
+        >
+          <Code2 className="w-3.5 h-3.5" />
+        </button>
+        <button
+          type="button"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() =>
+            viewMode === "edit"
+              ? richEditor?.chain().focus().insertContent("$\\sqrt{x}$").run()
+              : handleInsertText("$\\sqrt{x}$")
+          }
+          className="px-1.5 py-0.5 rounded-md hover:bg-white/[0.08] text-neutral-400 hover:text-white transition-colors font-mono text-[11px]"
+          title="Inline Math ($...$)"
+        >
+          √x
+        </button>
+        <button
+          type="button"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() =>
+            viewMode === "edit"
+              ? richEditor?.chain().focus().insertContent({ type: "sourceBlock", attrs: { source: "$$\nE = mc^2\n$$" } }).run()
+              : handleInsertText("$$\n", "\n$$")
+          }
+          className="px-1.5 py-0.5 rounded-md hover:bg-white/[0.08] text-neutral-400 hover:text-white transition-colors font-mono text-[11px]"
+          title="LaTeX Block Math ($$)"
+        >
+          $$
+        </button>
+        <button
+          type="button"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() =>
+            viewMode === "edit"
+              ? richEditor?.chain().focus().insertContent({ type: "sourceBlock", attrs: { source: "```mermaid\ngraph TD\n    A[Start] --> B[Finish]\n```" } }).run()
+              : handleInsertText("```mermaid\ngraph TD\n    A[Start] --> B[Finish]\n```\n")
+          }
+          className="px-1.5 py-0.5 rounded-md hover:bg-white/[0.08] text-neutral-400 hover:text-white transition-colors text-[11px]"
+          title="Mermaid Diagram"
+        >
+          Diagram
+        </button>
+        <button
+          type="button"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() =>
+            viewMode === "edit"
+              ? richEditor?.chain().focus().setHorizontalRule().run()
+              : handleInsertText("\n---\n")
+          }
+          className="p-1.5 rounded-md hover:bg-white/[0.08] text-neutral-400 hover:text-white transition-colors"
+          title="Divider (---)"
+        >
+          <Minus className="w-3.5 h-3.5" />
+        </button>
+      </div>
 
-      {/* Main Workspace */}
-      {viewMode === "split" ? (
-        /* Split View: Balanced Two-Column / Mobile Stacked Layout */
-        <div className="flex-1 flex flex-col md:flex-row overflow-hidden">
-          {/* Left Column: Editor */}
+      <div className="flex-1 flex flex-col md:flex-row overflow-hidden">
+        {viewMode === "split" ? (
           <div className="flex-1 h-full overflow-y-auto border-b md:border-b-0 md:border-r border-white/[0.06] flex flex-col">
             <div className="max-w-2xl w-full mx-auto px-6 py-8 flex flex-col flex-1">
               <input
@@ -1734,127 +1952,71 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
             </div>
           </div>
 
-          {/* Right Column: Preview */}
-          <div className="flex-1 h-full overflow-y-auto bg-[#08080a]/50">
-            <div className="max-w-2xl w-full mx-auto px-6 py-8">
-              <h1 className="text-2xl font-bold text-neutral-100 tracking-tight mb-3">
-                {title || "Untitled Note"}
-              </h1>
-              <div className="flex flex-wrap items-center gap-1.5 text-xs text-neutral-500 pb-4 border-b border-white/[0.06] mb-6">
-                {tags.map((tag) => (
-                  <span
-                    key={tag}
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white/[0.04] border border-white/[0.08] text-neutral-300 text-[11px]"
-                  >
-                    <span className="text-neutral-500">#</span>
-                    <span>{tag}</span>
-                  </span>
-                ))}
-              </div>
-              <MarkdownRenderer content={content} onToggleTask={handleToggleTask} />
-            </div>
-          </div>
-        </div>
-      ) : viewMode === "edit" ? (
-        /* Edit Mode: Breathable Centered Document Column */
-        <div className="flex-1 overflow-y-auto">
-          <div className="max-w-3xl mx-auto px-6 sm:px-12 py-10 min-h-full flex flex-col">
-            {/* Document Title */}
-            <input
-              ref={titleInputRef}
-              type="text"
-              placeholder="Untitled Note"
-              value={title}
-              onChange={(e) => {
-                setTitle(e.target.value);
-                setSlug(generateSlug(e.target.value));
-                setIsSaved(false);
-              }}
-              className="w-full bg-transparent text-3xl sm:text-4xl font-extrabold text-neutral-100 placeholder-neutral-700 tracking-tight focus:outline-none mb-3"
-            />
-
-            {/* Document Metadata Row */}
-            <div className="flex flex-wrap items-center gap-2 text-xs text-neutral-500 pb-5 border-b border-white/[0.06]">
-              {renderTagsManager()}
-
-              {/* Reading Stats */}
-              <div className="ml-auto flex items-center gap-3 text-neutral-500 text-[11px] font-mono">
-                <span>{content.trim() ? content.trim().split(/\s+/).length : 0} words</span>
-                <span>•</span>
-                <span>{Math.max(1, Math.ceil((content.trim() ? content.trim().split(/\s+/).length : 0) / 200))} min read</span>
-              </div>
-            </div>
-
-            {/* Document Content Textarea */}
-            <div className="flex-1 mt-6 flex flex-col min-h-[400px]">
-              <textarea
-                ref={textareaRef}
-                value={content}
+        ) : (
+          <div className="flex-1 overflow-y-auto">
+            <div className="max-w-3xl mx-auto px-6 sm:px-12 py-10 min-h-full flex flex-col">
+              {/* Document Title */}
+              <input
+                ref={titleInputRef}
+                type="text"
+                placeholder="Untitled Note"
+                value={title}
                 onChange={(e) => {
-                  setContent(e.target.value);
+                  setTitle(e.target.value);
+                  setSlug(generateSlug(e.target.value));
                   setIsSaved(false);
-                  handleContentOrSelectionChange();
                 }}
-                onClick={handleContentOrSelectionChange}
-                onMouseUp={handleContentOrSelectionChange}
-                onPaste={handlePaste}
-                onKeyUp={(e) => {
-                  if (
-                    isSlashOpenRef.current &&
-                    (e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === "Enter" || e.key === "Escape" || e.key === "Tab")
-                  ) {
-                    return;
-                  }
-                  handleContentOrSelectionChange();
+                className="w-full bg-transparent text-3xl sm:text-4xl font-extrabold text-neutral-100 placeholder-neutral-700 tracking-tight focus:outline-none mb-3"
+              />
+
+              {/* Document Metadata Row */}
+              <div className="flex flex-wrap items-center gap-2 text-xs text-neutral-500 pb-5 border-b border-white/[0.06]">
+                {renderTagsManager()}
+
+                {/* Reading Stats */}
+                <div className="ml-auto flex items-center gap-3 text-neutral-500 text-[11px] font-mono">
+                  <span>{content.trim() ? content.trim().split(/\s+/).length : 0} words</span>
+                  <span>•</span>
+                  <span>{Math.max(1, Math.ceil((content.trim() ? content.trim().split(/\s+/).length : 0) / 200))} min read</span>
+                </div>
+              </div>
+
+              <RichNoteEditor
+                initialContent={content}
+                onEditorReady={handleRichEditorReady}
+                onChange={value => {
+                  setContent(value);
+                  setIsSaved(false);
                 }}
-                onSelect={() => {
-                  if (isSlashOpenRef.current) return;
-                  handleContentOrSelectionChange();
-                }}
-                onScroll={() => {
-                  if (isSlashOpen) updateSlashPosition();
-                  if (isSelectionToolbarOpen) updateSelectionPosition();
-                }}
-                onKeyDown={handleTextareaKeyDown}
-                placeholder="Start writing, or type '/' for commands..."
-                className="w-full flex-1 bg-transparent text-neutral-200 font-mono text-[14.5px] leading-[1.8] resize-none focus:outline-none selection:bg-neutral-700 selection:text-white placeholder-neutral-700"
               />
             </div>
           </div>
-        </div>
-      ) : (
-        /* Preview Mode: Breathable Centered Rendered Document */
-        <div className="flex-1 overflow-y-auto">
-          <div className="max-w-3xl mx-auto px-6 sm:px-12 py-10">
-            <h1 className="text-3xl sm:text-4xl font-extrabold text-neutral-100 tracking-tight mb-3">
+        )}
+        {/* Right Column: Preview */}
+        <div className={viewMode === "split" ? "flex-1 h-full overflow-y-auto bg-[#08080a]/50" : "hidden"}>
+          <article data-note-print="" className="max-w-2xl w-full mx-auto px-6 py-8">
+            <h1 className="text-2xl font-bold text-neutral-100 tracking-tight mb-3">
               {title || "Untitled Note"}
             </h1>
-            <div className="flex flex-wrap items-center gap-2 text-xs text-neutral-500 pb-5 border-b border-white/[0.06] mb-8">
-              <div className="flex flex-wrap items-center gap-1.5">
-                {tags.map((tag) => (
-                  <span
-                    key={tag}
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white/[0.04] border border-white/[0.08] text-neutral-300 text-[11px]"
-                  >
-                    <span className="text-neutral-500">#</span>
-                    <span>{tag}</span>
-                  </span>
-                ))}
-              </div>
-              <div className="ml-auto flex items-center gap-3 text-neutral-500 text-[11px] font-mono">
-                <span>{content.trim() ? content.trim().split(/\s+/).length : 0} words</span>
-                <span>•</span>
-                <span>{Math.max(1, Math.ceil((content.trim() ? content.trim().split(/\s+/).length : 0) / 200))} min read</span>
-              </div>
+            <div className="flex flex-wrap items-center gap-1.5 text-xs text-neutral-500 pb-4 border-b border-white/[0.06] mb-6">
+              {tags.map((tag) => (
+                <span
+                  key={tag}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white/[0.04] border border-white/[0.08] text-neutral-300 text-[11px]"
+                >
+                  <span className="text-neutral-500">#</span>
+                  <span>{tag}</span>
+                </span>
+              ))}
             </div>
             <MarkdownRenderer content={content} onToggleTask={handleToggleTask} />
-          </div>
+          </article>
         </div>
-      )}
+      </div>
 
       {/* Notion-Style Slash Command Menu (Phase 2) */}
       <SlashCommandMenu
-        isOpen={isSlashOpen}
+        isOpen={viewMode === "split" && isSlashOpen}
         position={slashPosition}
         query={slashQuery}
         selectedIndex={slashSelectedIndex}
@@ -1865,10 +2027,71 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
 
       {/* Floating Selection Toolbar (Phase 4) */}
       <FloatingSelectionToolbar
-        isOpen={isSelectionToolbarOpen}
+        isOpen={viewMode === "split" && isSelectionToolbarOpen}
         position={selectionToolbarPosition}
         onAction={handleSelectionAction}
       />
+
+      {/* Interactive MS Word-style Table Grid Picker */}
+      {isTablePickerOpen && (
+        <div
+          className="table-grid-picker fixed z-50 rounded-xl border border-neutral-800 bg-neutral-900/95 p-3 shadow-2xl backdrop-blur-xl select-none"
+          style={{ top: tablePickerPos.top, left: tablePickerPos.left }}
+          onMouseDown={(e) => e.preventDefault()}
+        >
+          <div className="mb-2 flex items-center justify-between text-[11px] font-medium text-neutral-300">
+            <span>Insert Table</span>
+            <span className="font-mono text-indigo-300">
+              {hoveredGrid.rows} × {hoveredGrid.cols}
+            </span>
+          </div>
+          <div
+            className="grid grid-cols-10 gap-1 touch-none"
+            onPointerMove={(e) => {
+              const el = document.elementFromPoint(e.clientX, e.clientY) as HTMLElement | null;
+              const r = Number(el?.dataset?.row);
+              const c = Number(el?.dataset?.col);
+              if (r && c) {
+                setHoveredGrid({ rows: r, cols: c });
+              }
+            }}
+          >
+            {Array.from({ length: 8 }, (_, rowIdx) =>
+              Array.from({ length: 10 }, (_, colIdx) => {
+                const r = rowIdx + 1;
+                const c = colIdx + 1;
+                const active = r <= hoveredGrid.rows && c <= hoveredGrid.cols;
+                return (
+                  <button
+                    key={`${r}-${c}`}
+                    type="button"
+                    data-row={r}
+                    data-col={c}
+                    aria-label={`Insert ${r} by ${c} table`}
+                    onPointerEnter={() => setHoveredGrid({ rows: r, cols: c })}
+                    onPointerDown={(e) => {
+                      e.preventDefault();
+                      setIsDraggingGrid(true);
+                      setHoveredGrid({ rows: r, cols: c });
+                    }}
+                    onPointerUp={(e) => {
+                      e.preventDefault();
+                      if (isDraggingGrid || (r > 0 && c > 0)) {
+                        handleInsertTable(hoveredGrid.rows, hoveredGrid.cols);
+                      }
+                    }}
+                    className={`h-4 w-4 rounded-[3px] border transition-colors ${
+                      active
+                        ? "border-indigo-400 bg-indigo-500/40"
+                        : "border-neutral-700 bg-neutral-950 hover:border-neutral-500"
+                    }`}
+                  />
+                );
+              })
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 };

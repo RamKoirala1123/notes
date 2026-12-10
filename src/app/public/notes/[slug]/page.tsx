@@ -69,7 +69,7 @@ export default function PublicNotePage() {
 
       {/* Main Content Area */}
       <main className="max-w-4xl mx-auto px-6 py-10">
-        <article className="bg-neutral-900/40 border border-neutral-800/80 rounded-3xl p-8 md:p-12 shadow-2xl backdrop-blur-xl">
+        <article data-note-print="" className="bg-neutral-900/40 border border-neutral-800/80 rounded-3xl p-8 md:p-12 shadow-2xl backdrop-blur-xl">
           {/* Note Metadata Header */}
           <div className="border-b border-neutral-800/80 pb-6 mb-8">
             <h1 className="text-3xl md:text-4xl font-extrabold text-neutral-100 tracking-tight mb-4">

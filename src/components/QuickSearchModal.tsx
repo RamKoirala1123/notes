@@ -24,9 +24,10 @@ interface QuickSearchModalProps {
   onClose: () => void;
   notes: Note[];
   activeNote: Note | null;
+  isTodosView: boolean;
   onSelectNote: (note: Note) => void;
   onCreateNewNote: (customTitle?: string) => void;
-  onTogglePreview: () => void;
+  onToggleEditorMode: () => void;
   onSaveCurrentNote: () => void;
   onChangeView: (view: "notes" | "todos" | "tags") => void;
   onOpenImport: () => void;
@@ -60,9 +61,10 @@ export const QuickSearchModal: React.FC<QuickSearchModalProps> = ({
   onClose,
   notes,
   activeNote,
+  isTodosView,
   onSelectNote,
   onCreateNewNote,
-  onTogglePreview,
+  onToggleEditorMode,
   onSaveCurrentNote,
   onChangeView,
   onOpenImport,
@@ -92,7 +94,7 @@ export const QuickSearchModal: React.FC<QuickSearchModalProps> = ({
       id: "action-new-note",
       title: "Create New Note",
       subtitle: "Add a blank markdown note to workspace",
-      shortcut: "⌘N",
+      shortcut: isTodosView ? undefined : "Alt+N / ⌘N",
       icon: <Plus className="w-4 h-4 text-emerald-400" />,
       perform: () => {
         onCreateNewNote();
@@ -102,12 +104,12 @@ export const QuickSearchModal: React.FC<QuickSearchModalProps> = ({
     {
       type: "action",
       id: "action-toggle-preview",
-      title: "Toggle Preview Mode",
-      subtitle: "Switch between split mode and preview mode",
+      title: "Switch Edit / Split Mode",
+      subtitle: "Switch between formatted editing and Markdown with live preview",
       shortcut: "⌘P / Ctrl+P",
       icon: <Eye className="w-4 h-4 text-indigo-400" />,
       perform: () => {
-        onTogglePreview();
+        onToggleEditorMode();
         onClose();
       },
     },
@@ -178,11 +180,18 @@ export const QuickSearchModal: React.FC<QuickSearchModalProps> = ({
         onClose();
       },
     },
-  ], [activeNote, onCreateNewNote, onTogglePreview, onSaveCurrentNote, onChangeView, onOpenImport, onExportAll, onOpenSettings, onClose]);
+  ], [activeNote, isTodosView, onCreateNewNote, onToggleEditorMode, onSaveCurrentNote, onChangeView, onOpenImport, onExportAll, onOpenSettings, onClose]);
 
   // Filter notes and build flattened items list
   const items: PaletteItem[] = useMemo(() => {
-    const q = query.trim().toLowerCase();
+    const search = query.trim().toLowerCase();
+    const commandsOnly = search.startsWith(">");
+    const q = commandsOnly ? search.slice(1).trim() : search;
+    const matchingActions = actions.filter((action) =>
+      (activeNote || action.id !== "action-save-note") &&
+      (action.title.toLowerCase().includes(q) || action.subtitle.toLowerCase().includes(q))
+    );
+    if (commandsOnly) return matchingActions;
 
     if (!q) {
       // When no query: show up to 5 recent notes followed by actions
@@ -195,7 +204,7 @@ export const QuickSearchModal: React.FC<QuickSearchModalProps> = ({
         tags: note.tags || [],
       }));
 
-      return [...recentNotes, ...actions];
+      return [...recentNotes, ...matchingActions];
     }
 
     // Filter notes matching title, content, or tag
@@ -229,18 +238,15 @@ export const QuickSearchModal: React.FC<QuickSearchModalProps> = ({
         };
       });
 
-    // Also filter matching actions
-    const matchingActions = actions.filter(
-      (a) =>
-        a.title.toLowerCase().includes(q) ||
-        (a.subtitle && a.subtitle.toLowerCase().includes(q))
-    );
-
-    const result: PaletteItem[] = [...matchingNotes, ...matchingActions];
+    const result: PaletteItem[] = [
+      ...matchingActions.filter((action) => action.title.toLowerCase() === q),
+      ...matchingNotes,
+      ...matchingActions.filter((action) => action.title.toLowerCase() !== q),
+    ];
 
     // If query does not match any note, offer to create note titled with the query
     if (matchingNotes.length === 0 && q.length > 0) {
-      result.unshift({
+      result.push({
         type: "action",
         id: "create-query-note",
         title: `Create new note "${query.trim()}"`,
@@ -255,7 +261,7 @@ export const QuickSearchModal: React.FC<QuickSearchModalProps> = ({
     }
 
     return result;
-  }, [query, notes, actions, onCreateNewNote, onClose]);
+  }, [query, notes, actions, activeNote, onCreateNewNote, onClose]);
 
   // Keep selected index within bounds
   useEffect(() => {
@@ -319,7 +325,7 @@ export const QuickSearchModal: React.FC<QuickSearchModalProps> = ({
           <input
             ref={inputRef}
             type="text"
-            placeholder="Type to search notes or run actions..."
+            placeholder="Search notes and commands, or type > for commands only"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             className="flex-1 bg-transparent text-sm text-neutral-100 placeholder-neutral-500 focus:outline-none"

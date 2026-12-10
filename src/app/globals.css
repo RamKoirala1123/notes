@@ -144,3 +144,170 @@ body {
   font-weight: 600;
   color: #a5b4fc;
 }
+
+.rich-note-body {
+  overflow-wrap: anywhere;
+  overflow-x: auto;
+}
+
+.rich-note-body > p:only-child:has(> br:only-child)::before {
+  content: "Start writing…";
+  color: #737373;
+  float: left;
+  height: 0;
+  pointer-events: none;
+}
+
+.rich-note-body td, .rich-note-body th {
+  min-width: 4rem;
+  vertical-align: top;
+}
+
+.rich-note-body td > p, .rich-note-body th > p {
+  margin: 0;
+}
+
+.rich-note-body ul[data-type="taskList"] {
+  list-style: none;
+  padding-left: 0.25rem;
+}
+
+.rich-note-body ul[data-type="taskList"] > li,
+.rich-note-body li[data-type="taskItem"],
+.rich-note-body li[data-checked] {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+}
+
+.rich-note-body ul[data-type="taskList"] > li > label,
+.rich-note-body li[data-type="taskItem"] > label,
+.rich-note-body li[data-checked] > label {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  margin-top: 0.35rem;
+  user-select: none;
+}
+
+.rich-note-body ul[data-type="taskList"] > li > label input[type="checkbox"],
+.rich-note-body li[data-type="taskItem"] > label input[type="checkbox"],
+.rich-note-body li[data-checked] > label input[type="checkbox"] {
+  accent-color: #6366f1;
+  cursor: pointer;
+  margin: 0;
+}
+
+.rich-note-body ul[data-type="taskList"] > li > div,
+.rich-note-body li[data-type="taskItem"] > div,
+.rich-note-body li[data-checked] > div {
+  flex: 1;
+  min-width: 0;
+}
+
+.rich-note-body ul[data-type="taskList"] > li > div > p,
+.rich-note-body li[data-type="taskItem"] > div > p,
+.rich-note-body li[data-checked] > div > p {
+  margin-top: 0;
+  margin-bottom: 0.25rem;
+}
+
+.rich-note-body ul[data-type="taskList"] > li > div > p:last-child,
+.rich-note-body li[data-type="taskItem"] > div > p:last-child,
+.rich-note-body li[data-checked] > div > p:last-child {
+  margin-bottom: 0;
+}
+
+.rich-note-body blockquote {
+  border-left: 4px solid #6366f1;
+  padding: 0.5rem 1rem;
+  margin: 1rem 0;
+  font-style: italic;
+  color: #d4d4d8;
+  background-color: rgba(24, 24, 27, 0.4);
+  border-radius: 0 0.5rem 0.5rem 0;
+}
+
+.rich-note-body blockquote > p:last-child {
+  margin-bottom: 0;
+}
+
+.rich-note-body :not(pre) > code {
+  background-color: rgba(39, 39, 42, 0.8);
+  color: #a5b4fc;
+  padding: 0.125rem 0.375rem;
+  border-radius: 0.25rem;
+  font-size: 0.875rem;
+  font-family: var(--font-geist-mono), ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+.rich-note-body pre {
+  margin: 1rem 0;
+  padding: 1rem;
+  overflow-x: auto;
+  border-radius: 0.75rem;
+  border: 1px solid #27272a;
+  background-color: rgba(9, 9, 11, 0.9);
+  box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.3);
+  font-size: 0.875rem;
+  line-height: 1.6;
+  font-family: var(--font-geist-mono), ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  color: #e4e4e7;
+}
+
+.rich-note-body pre code {
+  background: transparent;
+  padding: 0;
+  color: inherit;
+  font-size: inherit;
+}
+
+.rich-note-body a {
+  color: #818cf8;
+  text-decoration: underline;
+  text-underline-offset: 4px;
+  text-decoration-color: rgba(99, 102, 241, 0.5);
+}
+
+.rich-note-body a:hover {
+  color: #a5b4fc;
+}
+
+@media print {
+  /* Keep the active preview and its ancestors in the page flow. */
+  :where(body, body *):has([data-note-print]) > :not([data-note-print], :has([data-note-print])) {
+    display: none !important;
+  }
+
+  :where(html, body, body *):has([data-note-print]),
+  [data-note-print] {
+    display: block !important;
+    position: static !important;
+    width: auto !important;
+    height: auto !important;
+    max-width: none !important;
+    min-height: 0 !important;
+    overflow: visible !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: white !important;
+    color: black !important;
+    border: 0 !important;
+    box-shadow: none !important;
+    backdrop-filter: none !important;
+  }
+
+  [data-note-print] :where(*):not(svg, svg *) {
+    color: inherit !important;
+    background-color: transparent !important;
+    box-shadow: none !important;
+    backdrop-filter: none !important;
+  }
+
+  [data-note-print] :is(h1, h2, h3, h4, h5, h6) { break-after: avoid; }
+  [data-note-print] :is(tr, img, .mermaid-diagram-container) { break-inside: avoid; }
+  [data-note-print] :is(img, svg) { max-width: 100%; }
+  [data-note-print] :is(th, td) { border-color: #aaa; overflow-wrap: anywhere; }
+  [data-note-print] pre { white-space: pre-wrap; overflow: visible; overflow-wrap: anywhere; }
+  [data-note-print] a { text-decoration: underline; }
+}

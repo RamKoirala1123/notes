@@ -39,7 +39,7 @@ export const INITIAL_DEMO_NOTES: Omit<Note, "id">[] = [
 - \`⌘ + K\` or \`/\` : Quick Search & Command Palette
 - \`⌘ + N\` : Create New Note
 - \`⌘ + S\` : Save Note
-- \`⌘ + P\` : Toggle Preview Mode
+- \`⌘ + P\` : Switch between Edit and Split
 `,
     tags: ["welcome", "getting-started", "guide"],
     folder: "Home",

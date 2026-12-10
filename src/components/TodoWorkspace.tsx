@@ -31,6 +31,7 @@ import {
 } from "lucide-react";
 
 interface TodoWorkspaceProps {
+  taskTitleRef: React.Ref<HTMLInputElement>;
   todos: Todo[];
   todoLists: TodoList[];
   activeTodoListId: number | null;
@@ -45,6 +46,7 @@ interface TodoWorkspaceProps {
 }
 
 export const TodoWorkspace: React.FC<TodoWorkspaceProps> = ({
+  taskTitleRef,
   todos,
   todoLists,
   activeTodoListId,
@@ -694,6 +696,9 @@ export const TodoWorkspace: React.FC<TodoWorkspaceProps> = ({
         <form onSubmit={handleAddTodo} className="flex items-center gap-2">
           <input
             type="text"
+            ref={taskTitleRef}
+            aria-keyshortcuts="Alt+n Control+Alt+n Control+n Meta+n"
+            title="Focus Add task (Alt+N, Ctrl+Alt+N, or Ctrl+N in PWA)"
             placeholder={`Add task to "${activeList?.title || "Tasks"}"... (Enter to add)`}
             value={newTitle}
             onChange={(e) => setNewTitle(e.target.value)}

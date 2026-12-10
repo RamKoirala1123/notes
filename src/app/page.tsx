@@ -13,24 +13,25 @@ import { ImportModal } from "@/components/ImportModal";
 import { SettingsModal } from "@/components/SettingsModal";
 import { QuickSearchModal } from "@/components/QuickSearchModal";
 import { TagWorkspace } from "@/components/TagWorkspace";
-import { Menu, Sparkles, FileText, CheckSquare, Search, Tag } from "lucide-react";
+import { Menu, Sparkles, FileText, CheckSquare, Search, Tag, X } from "lucide-react";
 
 export default function HomePage() {
   const [activeView, setActiveView] = useState<"notes" | "todos" | "tags">("notes");
-  const [activeNoteId, setActiveNoteId] = useState<number | null>(null);
+  const [tabs, setTabs] = useState<{ ids: number[]; active: number | null } | null>(null);
   const [selectedTag, setSelectedTag] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [isMobileOpen, setIsMobileOpen] = useState(false);
 
-  // Editor View Mode state (edit, split, preview)
-  const [editorViewMode, setEditorViewMode] = useState<"split" | "edit" | "preview">("split");
-  const previousEditModeRef = useRef<"split" | "edit">("split");
+  const [editorViewMode, setEditorViewMode] = useState<"split" | "edit">("split");
 
   // Modals state
   const [publishModalNote, setPublishModalNote] = useState<Note | null>(null);
   const [isImportOpen, setIsImportOpen] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isQuickSearchOpen, setIsQuickSearchOpen] = useState(false);
+  const isDialogOpen = isQuickSearchOpen || isSettingsOpen || isImportOpen || !!publishModalNote;
+  const taskTitleRef = useRef<HTMLInputElement>(null);
+  const saveEditorRef = useRef<(() => void) | null>(null);
 
   // Toast feedback state
   const [toast, setToast] = useState<string | null>(null);
@@ -56,12 +57,41 @@ export default function HomePage() {
 
   const [activeTodoListId, setActiveTodoListId] = useState<number | null>(null);
 
-  // Set initial active note
   useEffect(() => {
-    if (notes.length > 0 && activeNoteId === null) {
-      setActiveNoteId(notes[0].id || null);
-    }
+    if (window.matchMedia("(max-width: 767px)").matches) setEditorViewMode("edit");
+  }, []);
+
+  useEffect(() => {
+    const firstId = notes[0]?.id;
+    if (firstId) setTabs(current => current ?? { ids: [firstId], active: firstId });
   }, [notes]);
+
+  const openNotes = (ids: number[]) => {
+    if (!ids.length) return;
+    setTabs(current => ({
+      ids: Array.from(new Set([...(current?.ids ?? []), ...ids])),
+      active: ids[ids.length - 1],
+    }));
+    setActiveView("notes");
+    setIsMobileOpen(false);
+  };
+
+  const closeTab = (id: number) => {
+    setTabs(current => {
+      if (!current) return current;
+      const index = current.ids.indexOf(id);
+      const ids = current.ids.filter(tabId => tabId !== id);
+      const active = current.active === id ? ids[Math.min(index, ids.length - 1)] ?? null : current.active;
+      return { ids, active };
+    });
+  };
+
+  const activeNoteId = tabs?.active ?? null;
+  const openTabs = (tabs?.ids ?? []).flatMap(id => notes.find(note => note.id === id) ?? []);
+  const activeTabButton = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    activeTabButton.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [activeNoteId, activeView]);
 
   // Set initial active todo list
   useEffect(() => {
@@ -70,7 +100,7 @@ export default function HomePage() {
     }
   }, [todoLists, activeTodoListId]);
 
-  const activeNote = notes.find((n) => n.id === activeNoteId) || notes[0];
+  const activeNote = notes.find((n) => n.id === activeNoteId);
   const pendingTodosCount = todos.filter((t) => !t.completed).length;
 
   // Folders state
@@ -125,8 +155,8 @@ export default function HomePage() {
     }
   };
 
-  const handleMoveNoteToFolder = async (noteId: number, folder: string | undefined) => {
-    await db.notes.update(noteId, {
+  const handleMoveNotesToFolder = async (noteIds: number[], folder: string | undefined) => {
+    await db.notes.where("id").anyOf(noteIds).modify({
       folder: folder || undefined,
       updated_at: new Date().toISOString(),
     });
@@ -144,7 +174,7 @@ export default function HomePage() {
       const newNote: Omit<Note, "id"> = {
         title,
         slug,
-        content: `# ${title}\n\nStart writing markdown content here...`,
+        content: editorViewMode === "edit" ? "" : `# ${title}\n\nStart writing markdown content here...`,
         tags: ["new"],
         folder: folder || undefined,
         created_at: new Date().toISOString(),
@@ -153,10 +183,8 @@ export default function HomePage() {
       };
 
       const id = await db.notes.add(newNote);
-      setActiveNoteId(id);
-      setActiveView("notes");
-      setIsMobileOpen(false);
-      showToast(folder ? `New note in "${folder}"! (⌘N)` : "New note created! (⌘N)");
+      openNotes([id]);
+      showToast(folder ? `New note in "${folder}"! (Alt+N)` : "New note created! (Alt+N)");
     } catch (err) {
       console.error("Failed to create note:", err);
       showToast("Error creating note. Please try again.");
@@ -215,15 +243,9 @@ export default function HomePage() {
     }
   };
 
-  const handleTogglePreview = () => {
-    if (activeView !== "notes") {
-      setActiveView("notes");
-    }
-    setEditorViewMode((current) => {
-      const nextMode = current === "preview" ? "split" : "preview";
-      showToast(nextMode === "preview" ? "Switched to Preview mode (Ctrl+P)" : "Switched to Split mode (Ctrl+P)");
-      return nextMode;
-    });
+  const toggleEditorMode = () => {
+    setActiveView("notes");
+    setEditorViewMode(current => current === "split" ? "edit" : "split");
   };
 
   // Global Keyboard Shortcuts (⌘K, /, ⌘N, ⌘S, ⌘P)
@@ -255,10 +277,16 @@ export default function HomePage() {
         }
       }
 
-      // 2. Create New Note: ⌘ + N / Ctrl + N (and Alt + N)
-      if ((isModifier || e.altKey) && (e.key.toLowerCase() === "n" || e.code === "KeyN")) {
+      // Alt+N and Ctrl+Alt+N work in browsers that reserve Ctrl/Cmd+N for a new window.
+      if (!e.shiftKey && (isModifier || e.altKey) && (e.key.toLowerCase() === "n" || e.code === "KeyN")) {
         e.preventDefault();
-        handleCreateNewNote();
+        if (isDialogOpen || e.repeat) return;
+        if (activeView === "todos") {
+          setIsMobileOpen(false);
+          taskTitleRef.current?.focus();
+        } else {
+          handleCreateNewNote();
+        }
         return;
       }
 
@@ -273,32 +301,30 @@ export default function HomePage() {
         return;
       }
 
-      // 4. Preview Mode Toggle: ⌘ + P / Ctrl + P (Switch between split mode and preview mode)
+      // Switch between formatted editing and Markdown with live preview.
       if (isModifier && (e.key.toLowerCase() === "p" || e.code === "KeyP")) {
         e.preventDefault();
         e.stopPropagation();
-        handleTogglePreview();
+        if (!isDialogOpen && !e.repeat) toggleEditorMode();
         return;
       }
     };
 
     window.addEventListener("keydown", handleKeyDown, { capture: true });
     return () => window.removeEventListener("keydown", handleKeyDown, { capture: true });
-  }, [notes, activeNote, activeView]);
+  }, [notes, activeNote, activeView, isDialogOpen, editorViewMode]);
 
   const handleSaveNote = async (updatedNote: Note) => {
     if (updatedNote.id) {
-      await db.notes.put(updatedNote);
+      const { title, slug, content, tags, folder, updated_at } = updatedNote;
+      await db.notes.update(updatedNote.id, { title, slug, content, tags, folder, updated_at });
     }
   };
 
   const handleDeleteNote = async (id: number) => {
     if (confirm("Are you sure you want to delete this note?")) {
       await db.notes.delete(id);
-      if (activeNoteId === id) {
-        const remaining = notes.filter((n) => n.id !== id);
-        setActiveNoteId(remaining.length > 0 ? remaining[0].id || null : null);
-      }
+      closeTab(id);
     }
   };
 
@@ -359,10 +385,9 @@ export default function HomePage() {
         notes={notes}
         activeNoteId={activeNoteId}
         onSelectNote={(note) => {
-          if (note.id) setActiveNoteId(note.id);
-          setActiveView("notes");
-          setIsMobileOpen(false);
+          if (note.id) openNotes([note.id]);
         }}
+        onOpenNotes={openNotes}
         onNewNote={(folder) => handleCreateNewNote(undefined, folder)}
         selectedTag={selectedTag}
         onSelectTag={setSelectedTag}
@@ -373,7 +398,7 @@ export default function HomePage() {
         onExportAll={handleExportAll}
         onOpenSettings={() => setIsSettingsOpen(true)}
         onDeleteNote={handleDeleteNote}
-        onMoveNoteToFolder={handleMoveNoteToFolder}
+        onMoveNotesToFolder={handleMoveNotesToFolder}
         isMobileOpen={isMobileOpen}
         onToggleMobile={() => setIsMobileOpen(!isMobileOpen)}
         activeView={activeView}
@@ -395,7 +420,16 @@ export default function HomePage() {
       />
 
       {/* Main Workspace (Notes or Todos) */}
-      <main className="flex-1 flex flex-col h-full overflow-hidden">
+      <main className="flex-1 flex flex-col h-full overflow-hidden" onClick={event => {
+        if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+        const link = (event.target as Element).closest<HTMLAnchorElement>('a[href^="/notes/"]');
+        if (!link) return;
+        const linkedNote = notes.find(note => `/notes/${note.slug}` === link.pathname);
+        if (linkedNote?.id) {
+          event.preventDefault();
+          openNotes([linkedNote.id]);
+        }
+      }}>
         {/* Top-Level Mode Tab Switcher: Notes vs Todos */}
         <div className="h-10 px-4 bg-neutral-950 border-b border-white/[0.06] flex items-center justify-between shrink-0 select-none z-10">
           <div className="flex items-center gap-1.5">
@@ -473,8 +507,25 @@ export default function HomePage() {
           </button>
         </div>
 
+        {activeView === "notes" && openTabs.length > 0 && (
+          <nav aria-label="Open notes" className="flex shrink-0 overflow-x-auto border-b border-neutral-800 bg-neutral-950">
+            {openTabs.map(note => (
+              <div key={note.id} className={`group flex shrink-0 items-center border-r border-neutral-800 border-t-2 px-1 ${note.id === activeNoteId ? "border-t-indigo-400 bg-neutral-900 text-neutral-100" : "border-t-transparent text-neutral-400"}`}>
+                <button ref={note.id === activeNoteId ? activeTabButton : undefined} aria-current={note.id === activeNoteId ? "page" : undefined}
+                  onClick={() => openNotes([note.id!])} title={note.title}
+                  className="flex items-center gap-2 px-2 py-2 text-xs">
+                  <FileText size={13} /><span className="max-w-40 truncate">{note.title}</span>
+                </button>
+                <button aria-label={`Close ${note.title}`} onClick={() => closeTab(note.id!)}
+                  className="rounded p-1 text-neutral-500 hover:bg-neutral-700 hover:text-white"><X size={12} /></button>
+              </div>
+            ))}
+          </nav>
+        )}
+
         {activeView === "todos" ? (
           <TodoWorkspace
+            taskTitleRef={taskTitleRef}
             todos={todos}
             todoLists={todoLists}
             activeTodoListId={activeTodoListId}
@@ -495,7 +546,7 @@ export default function HomePage() {
             selectedTag={selectedTag}
             onSelectTag={setSelectedTag}
             onSelectNote={(note) => {
-              if (note.id) setActiveNoteId(note.id);
+              if (note.id) openNotes([note.id]);
             }}
             onSelectTodoList={(id) => {
               setActiveTodoListId(id);
@@ -505,6 +556,7 @@ export default function HomePage() {
           />
         ) : activeNote ? (
           <NoteEditor
+            saveRef={saveEditorRef}
             key={activeNote.id}
             note={activeNote}
             availableTags={availableTags}
@@ -517,8 +569,8 @@ export default function HomePage() {
           />
         ) : (
           <div className="flex-1 flex flex-col items-center justify-center text-center p-6 text-neutral-500">
-            <h2 className="text-xl font-bold mb-2 text-neutral-300">No Notes Available</h2>
-            <p className="text-xs mb-4">Create your first note or import markdown files to get started.</p>
+            <h2 className="text-xl font-bold mb-2 text-neutral-300">{notes.length ? "No open notes" : "No notes yet"}</h2>
+            <p className="text-xs mb-4">{notes.length ? "Open a note from the sidebar or search." : "Create a note or import a Markdown file to get started."}</p>
             <button
               onClick={() => handleCreateNewNote()}
               className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs shadow-lg shadow-indigo-600/30"
@@ -534,20 +586,14 @@ export default function HomePage() {
         isOpen={isQuickSearchOpen}
         onClose={() => setIsQuickSearchOpen(false)}
         notes={notes}
-        activeNote={activeNote || null}
+        activeNote={activeView === "notes" ? activeNote ?? null : null}
+        isTodosView={activeView === "todos"}
         onSelectNote={(note: Note) => {
-          if (note.id) setActiveNoteId(note.id);
-          setActiveView("notes");
-          setIsMobileOpen(false);
+          if (note.id) openNotes([note.id]);
         }}
         onCreateNewNote={handleCreateNewNote}
-        onTogglePreview={handleTogglePreview}
-        onSaveCurrentNote={() => {
-          if (activeNote) {
-            handleSaveNote(activeNote);
-            showToast("Note saved! (⌘S)");
-          }
-        }}
+        onToggleEditorMode={toggleEditorMode}
+        onSaveCurrentNote={() => saveEditorRef.current?.()}
         onChangeView={(view: "notes" | "todos" | "tags") => {
           setActiveView(view);
           setIsMobileOpen(false);
@@ -577,7 +623,7 @@ export default function HomePage() {
         isOpen={isSettingsOpen}
         onClose={() => setIsSettingsOpen(false)}
         onResetComplete={() => {
-          setActiveNoteId(null);
+          setTabs(null);
         }}
       />
 
