@@ -120,7 +120,7 @@ export const FloatingSelectionToolbar: React.FC<FloatingSelectionToolbarProps> =
         left: `${clampedLeft}px`,
         zIndex: 50,
       }}
-      className="flex items-center gap-0.5 p-1 bg-neutral-900/95 backdrop-blur-xl border border-neutral-700/80 rounded-xl shadow-2xl text-neutral-200 ring-1 ring-white/10 animate-in fade-in zoom-in-95 duration-100 select-none max-w-[calc(100vw-24px)] overflow-x-auto no-scrollbar"
+      className="floating-selection-toolbar flex items-center gap-0.5 p-1 bg-neutral-900/95 backdrop-blur-xl border border-neutral-700/80 rounded-xl shadow-2xl text-neutral-200 ring-1 ring-white/10 animate-in fade-in zoom-in-95 duration-100 select-none max-w-[calc(100vw-24px)] overflow-x-auto no-scrollbar"
     >
       {items.map((item, idx) => {
         const Icon = item.icon;

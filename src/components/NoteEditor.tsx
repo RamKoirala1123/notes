@@ -126,11 +126,13 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
     blockquote: false,
     code: false,
     codeBlock: false,
+    superscript: false,
+    subscript: false,
   });
 
   useEffect(() => {
     if (!richEditor) return;
-    const syncActive = () => {
+    const syncRichState = () => {
       setRichActive({
         bold: richEditor.isActive("bold"),
         italic: richEditor.isActive("italic"),
@@ -145,14 +147,73 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
         blockquote: richEditor.isActive("blockquote"),
         code: richEditor.isActive("code"),
         codeBlock: richEditor.isActive("codeBlock"),
+        superscript: richEditor.isActive("superscript"),
+        subscript: richEditor.isActive("subscript"),
       });
+
+      if (latestDataRef.current.viewMode !== "edit") return;
+
+      const { from, to, empty } = richEditor.state.selection;
+      if (!empty) {
+        isSlashOpenRef.current = false;
+        setIsSlashOpen(false);
+        try {
+          const startCoords = richEditor.view.coordsAtPos(from);
+          const endCoords = richEditor.view.coordsAtPos(to);
+          setSelectionToolbarPosition({
+            top: Math.min(startCoords.top, endCoords.top),
+            left: (startCoords.left + endCoords.left) / 2,
+            height: Math.max(20, Math.abs(startCoords.bottom - startCoords.top)),
+          });
+          setIsSelectionToolbarOpen(true);
+        } catch {
+          setIsSelectionToolbarOpen(false);
+        }
+        return;
+      }
+
+      setIsSelectionToolbarOpen(false);
+
+      if (richEditor.isActive("codeBlock")) {
+        isSlashOpenRef.current = false;
+        setIsSlashOpen(false);
+        return;
+      }
+
+      const $from = richEditor.state.selection.$from;
+      const textBefore = $from.parent.textBetween(0, $from.parentOffset, undefined, "\ufffc");
+      const slashMatch = textBefore.match(/(?:^|\s)\/([a-zA-Z0-9_-]*)$/);
+
+      if (slashMatch) {
+        const query = slashMatch[1];
+        const slashFrom = from - query.length - 1;
+        if (!isSlashOpenRef.current || slashQueryRef.current !== query) {
+          slashSelectedIndexRef.current = 0;
+          setSlashSelectedIndex(0);
+        }
+        slashQueryRef.current = query;
+        isSlashOpenRef.current = true;
+        setSlashQuery(query);
+        setSlashStartIndex(slashFrom);
+        try {
+          const coords = richEditor.view.coordsAtPos(slashFrom);
+          setSlashPosition({ top: coords.bottom + 6, left: coords.left });
+        } catch {
+          // Keep previous coordinates if pos is temporarily out of range
+        }
+        setIsSlashOpen(true);
+      } else {
+        isSlashOpenRef.current = false;
+        setIsSlashOpen(false);
+      }
     };
-    syncActive();
-    richEditor.on("transaction", syncActive);
-    richEditor.on("selectionUpdate", syncActive);
+
+    syncRichState();
+    richEditor.on("transaction", syncRichState);
+    richEditor.on("selectionUpdate", syncRichState);
     return () => {
-      richEditor.off("transaction", syncActive);
-      richEditor.off("selectionUpdate", syncActive);
+      richEditor.off("transaction", syncRichState);
+      richEditor.off("selectionUpdate", syncRichState);
     };
   }, [richEditor]);
 
@@ -251,9 +312,11 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
     const handleOutsideClick = (e: MouseEvent) => {
       setIsFolderMenuOpen(false);
       const target = e.target as HTMLElement;
+      const inSplitEditor = textareaRef.current?.contains(target);
+      const inRichEditor = Boolean(target.closest?.(".ProseMirror"));
       if (
-        textareaRef.current &&
-        !textareaRef.current.contains(target) &&
+        !inSplitEditor &&
+        !inRichEditor &&
         !target.closest?.(".slash-command-menu") &&
         !target.closest?.(".floating-selection-toolbar")
       ) {
@@ -330,6 +393,42 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
       void handleSave();
     }, 600);
   }, [title, content, tags, folder, isSaved]);
+
+  // Keyboard navigation for Slash Command Menu in Edit mode
+  useEffect(() => {
+    if (viewMode !== "edit" || !isSlashOpen) return;
+    const handleRichSlashKeyDown = (e: KeyboardEvent) => {
+      const commands = filteredSlashCommandsRef.current;
+      const len = commands.length;
+      if (len === 0) return;
+
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        e.stopPropagation();
+        const nextIdx = (slashSelectedIndexRef.current + 1) % len;
+        slashSelectedIndexRef.current = nextIdx;
+        setSlashSelectedIndex(nextIdx);
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        e.stopPropagation();
+        const prevIdx = (slashSelectedIndexRef.current - 1 + len) % len;
+        slashSelectedIndexRef.current = prevIdx;
+        setSlashSelectedIndex(prevIdx);
+      } else if (e.key === "Enter" || e.key === "Tab") {
+        e.preventDefault();
+        e.stopPropagation();
+        const currentIdx = Math.min(slashSelectedIndexRef.current, len - 1);
+        executeSlashCommand(commands[currentIdx]);
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        isSlashOpenRef.current = false;
+        setIsSlashOpen(false);
+      }
+    };
+    window.addEventListener("keydown", handleRichSlashKeyDown, { capture: true });
+    return () => window.removeEventListener("keydown", handleRichSlashKeyDown, { capture: true });
+  }, [viewMode, isSlashOpen]);
 
   // Keyboard Shortcuts (⌘S: Save Note)
   useEffect(() => {
@@ -558,7 +657,103 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
     }
   };
 
+  const promptEditLink = () => {
+    if (!richEditor) return;
+    const prevUrl = richEditor.getAttributes("link").href as string | undefined;
+    const url = window.prompt("Enter link URL:", prevUrl || "https://");
+    if (url === null) return;
+    if (url === "") {
+      richEditor.chain().focus().extendMarkRange("link").unsetLink().run();
+    } else if (richEditor.state.selection.empty) {
+      richEditor.chain().focus().insertContent(`<a href="${url}">${url}</a>`).run();
+    } else {
+      richEditor.chain().focus().extendMarkRange("link").setLink({ href: url }).run();
+    }
+  };
+
   const executeSlashCommand = (cmd: SlashCommand) => {
+    if (viewMode === "edit" && richEditor) {
+      const to = richEditor.state.selection.from;
+      const from = Math.max(0, Math.min(slashStartIndex, to));
+      const chain = richEditor.chain().focus().deleteRange({ from, to });
+
+      switch (cmd.id) {
+        case "text":
+          chain.setParagraph().run();
+          break;
+        case "h1":
+          chain.setHeading({ level: 1 }).run();
+          break;
+        case "h2":
+          chain.setHeading({ level: 2 }).run();
+          break;
+        case "h3":
+          chain.setHeading({ level: 3 }).run();
+          break;
+        case "bold":
+          chain.toggleBold().run();
+          break;
+        case "italic":
+          chain.toggleItalic().run();
+          break;
+        case "html-link":
+        case "link":
+          chain.run();
+          promptEditLink();
+          break;
+        case "divider":
+          chain.setHorizontalRule().run();
+          break;
+        case "task":
+          chain.toggleTaskList().run();
+          break;
+        case "bullet":
+          chain.toggleBulletList().run();
+          break;
+        case "number":
+          chain.toggleOrderedList().run();
+          break;
+        case "callout-note":
+          chain.insertContent({ type: "sourceBlock", attrs: { source: "> [!NOTE]\n> Callout text" } }).run();
+          break;
+        case "callout-tip":
+          chain.insertContent({ type: "sourceBlock", attrs: { source: "> [!TIP]\n> Tip text" } }).run();
+          break;
+        case "callout-warning":
+          chain.insertContent({ type: "sourceBlock", attrs: { source: "> [!WARNING]\n> Warning text" } }).run();
+          break;
+        case "quote":
+          chain.toggleBlockquote().run();
+          break;
+        case "code":
+          chain.toggleCodeBlock().run();
+          break;
+        case "mermaid":
+          chain.insertContent({ type: "sourceBlock", attrs: { source: "```mermaid\ngraph TD;\n    A[Start] --> B[Process];\n    B --> C[End];\n```" } }).run();
+          break;
+        case "math":
+          chain.insertContent({ type: "sourceBlock", attrs: { source: "$$\nE = mc^2\n$$" } }).run();
+          break;
+        case "table":
+          chain.insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run();
+          break;
+        case "wikilink":
+          chain.insertContent("[[note]]").run();
+          break;
+        case "image": {
+          chain.run();
+          const url = window.prompt("Enter image URL:", "https://");
+          if (url) richEditor.chain().focus().setImage({ src: url }).run();
+          break;
+        }
+        default:
+          chain.run();
+      }
+      isSlashOpenRef.current = false;
+      setIsSlashOpen(false);
+      return;
+    }
+
     const textarea = textareaRef.current;
     if (!textarea) return;
 
@@ -599,6 +794,48 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
   };
 
   const handleSelectionAction = (action: SelectionAction) => {
+    if (viewMode === "edit" && richEditor) {
+      switch (action) {
+        case "bold":
+          richEditor.chain().focus().toggleBold().run();
+          break;
+        case "italic":
+          richEditor.chain().focus().toggleItalic().run();
+          break;
+        case "strikethrough":
+          richEditor.chain().focus().toggleStrike().run();
+          break;
+        case "code":
+          richEditor.chain().focus().toggleCode().run();
+          break;
+        case "heading":
+          richEditor.chain().focus().toggleHeading({ level: 1 }).run();
+          break;
+        case "task":
+          richEditor.chain().focus().toggleTaskList().run();
+          break;
+        case "bullet":
+          richEditor.chain().focus().toggleBulletList().run();
+          break;
+        case "number":
+          richEditor.chain().focus().toggleOrderedList().run();
+          break;
+        case "quote":
+          richEditor.chain().focus().toggleBlockquote().run();
+          break;
+        case "link":
+          promptEditLink();
+          break;
+        case "wikilink": {
+          const { from, to } = richEditor.state.selection;
+          const selected = richEditor.state.doc.textBetween(from, to, " ");
+          richEditor.chain().focus().insertContentAt({ from, to }, `[[${selected || "note"}]]`).run();
+          break;
+        }
+      }
+      return;
+    }
+
     switch (action) {
       case "bold":
         handleInsertText("**", "**");
@@ -1843,12 +2080,49 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
         </button>
         <button
           type="button"
+          aria-pressed={viewMode === "edit" && richActive.superscript}
           onMouseDown={(e) => e.preventDefault()}
           onClick={() =>
             viewMode === "edit"
-              ? richEditor?.chain().focus().insertContent("$\\sqrt{x}$").run()
-              : handleInsertText("$\\sqrt{x}$")
+              ? richEditor?.chain().focus().toggleMark("superscript").run()
+              : handleInsertText("<sup>", "</sup>")
           }
+          className={`${toolbarBtnClass(viewMode === "edit" && richActive.superscript, "px-1.5 py-0.5")} font-mono text-[11px]`}
+          title="Superscript / Power (xⁿ)"
+        >
+          xⁿ
+        </button>
+        <button
+          type="button"
+          aria-pressed={viewMode === "edit" && richActive.subscript}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() =>
+            viewMode === "edit"
+              ? richEditor?.chain().focus().toggleMark("subscript").run()
+              : handleInsertText("<sub>", "</sub>")
+          }
+          className={`${toolbarBtnClass(viewMode === "edit" && richActive.subscript, "px-1.5 py-0.5")} font-mono text-[11px]`}
+          title="Subscript / Base (xₙ)"
+        >
+          xₙ
+        </button>
+        <button
+          type="button"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => {
+            if (viewMode === "edit") {
+              if (!richEditor) return;
+              const { from, to, empty } = richEditor.state.selection;
+              const selected = empty ? "" : richEditor.state.doc.textBetween(from, to, " ").trim();
+              richEditor
+                .chain()
+                .focus()
+                .insertContent({ type: "inlineMath", attrs: { latex: selected || "\\sqrt{x}" } })
+                .run();
+            } else {
+              handleInsertText("$\\sqrt{x}$");
+            }
+          }}
           className="px-1.5 py-0.5 rounded-md hover:bg-white/[0.08] text-neutral-400 hover:text-white transition-colors font-mono text-[11px]"
           title="Inline Math ($...$)"
         >
@@ -2016,7 +2290,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
 
       {/* Notion-Style Slash Command Menu (Phase 2) */}
       <SlashCommandMenu
-        isOpen={viewMode === "split" && isSlashOpen}
+        isOpen={(viewMode === "split" || viewMode === "edit") && isSlashOpen}
         position={slashPosition}
         query={slashQuery}
         selectedIndex={slashSelectedIndex}
@@ -2027,7 +2301,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
 
       {/* Floating Selection Toolbar (Phase 4) */}
       <FloatingSelectionToolbar
-        isOpen={viewMode === "split" && isSelectionToolbarOpen}
+        isOpen={(viewMode === "split" || viewMode === "edit") && isSelectionToolbarOpen}
         position={selectionToolbarPosition}
         onAction={handleSelectionAction}
       />

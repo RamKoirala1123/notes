@@ -1,8 +1,11 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { Node, type Editor, type JSONContent } from "@tiptap/core";
-import { EditorContent, NodeViewWrapper, ReactNodeViewRenderer, useEditor } from "@tiptap/react";
+import { Mark, Node, type Editor, type JSONContent } from "@tiptap/core";
+import { EditorContent, NodeViewWrapper, ReactNodeViewRenderer, useEditor, useEditorState } from "@tiptap/react";
+import { Trash2 } from "lucide-react";
+import katex from "katex";
+import "katex/dist/katex.min.css";
 import StarterKit from "@tiptap/starter-kit";
 import { TableKit } from "@tiptap/extension-table";
 import TaskList from "@tiptap/extension-task-list";
@@ -34,9 +37,60 @@ const sourceBlock = Node.create({
   renderMarkdown: node => node.attrs?.source ?? "",
 });
 
+const inlineMath = Node.create({
+  name: "inlineMath",
+  group: "inline",
+  inline: true,
+  atom: true,
+  addAttributes: () => ({ latex: { default: "\\sqrt{x}" } }),
+  parseHTML: () => [{ tag: "span[data-inline-math]" }],
+  renderHTML: ({ node }) => ["span", { "data-inline-math": node.attrs.latex }, `$${node.attrs.latex}$`],
+  addNodeView: () =>
+    ReactNodeViewRenderer(({ node, updateAttributes, editor }) => {
+      const html = katex.renderToString(String(node.attrs.latex || "\\sqrt{x}"), {
+        throwOnError: false,
+        displayMode: false,
+      });
+      return (
+        <NodeViewWrapper
+          as="span"
+          contentEditable={false}
+          title="Click to edit math formula"
+          onClick={() => {
+            if (!editor.isEditable) return;
+            const next = window.prompt("Edit LaTeX math:", String(node.attrs.latex || ""));
+            if (next !== null && next.trim()) {
+              updateAttributes({ latex: next.trim() });
+            }
+          }}
+          className="inline-block cursor-pointer rounded px-1 py-0.5 align-baseline hover:bg-indigo-500/15"
+          dangerouslySetInnerHTML={{ __html: html }}
+        />
+      );
+    }),
+  renderMarkdown: (node) => `$${node.attrs?.latex ?? ""}$`,
+});
+
+const superscriptMark = Mark.create({
+  name: "superscript",
+  excludes: "subscript",
+  parseHTML: () => [{ tag: "sup" }],
+  renderHTML: () => ["sup", 0],
+  renderMarkdown: (node, h) => `<sup>${h.renderChildren(node)}</sup>`,
+});
+
+const subscriptMark = Mark.create({
+  name: "subscript",
+  excludes: "superscript",
+  parseHTML: () => [{ tag: "sub" }],
+  renderHTML: () => ["sub", 0],
+  renderMarkdown: (node, h) => `<sub>${h.renderChildren(node)}</sub>`,
+});
+
 const extensions = [
   StarterKit.configure({ link: { openOnClick: false }, trailingNode: false }),
-  TableKit, TaskList, TaskItem.configure({ nested: true }), Image.configure({ inline: true }), sourceBlock,
+  TableKit, TaskList, TaskItem.configure({ nested: true }), Image.configure({ inline: true }),
+  inlineMath, superscriptMark, subscriptMark, sourceBlock,
 ];
 const markdown = new MarkdownManager({ extensions });
 const parser = unified().use(remarkParse).use(remarkFrontmatter).use(remarkGfm).use(remarkMath);
@@ -92,6 +146,11 @@ export default function RichNoteEditor({ initialContent, onChange, onEditorReady
       onChange(blocks.join("\n\n"));
     },
   });
+  const isInTable = useEditorState({
+    editor,
+    selector: ({ editor }) => Boolean(editor?.isActive("table")),
+  });
+
   useEffect(() => {
     onEditorReady?.(editor ?? null);
     return () => onEditorReady?.(null);
@@ -99,8 +158,89 @@ export default function RichNoteEditor({ initialContent, onChange, onEditorReady
 
   if (!editor) return null;
 
+  const tableActionClass =
+    "rounded px-2 py-1 text-[11px] font-medium text-neutral-300 hover:bg-white/[0.08] hover:text-white transition-colors";
+
   return (
     <div className="mt-4 min-w-0">
+      {isInTable && (
+        <div
+          role="group"
+          aria-label="Table controls"
+          className="sticky top-0 z-10 mb-2 flex flex-wrap items-center gap-1 rounded-lg border border-neutral-800 bg-neutral-900/95 px-2 py-1.5 backdrop-blur-md shadow-md select-none"
+        >
+          <span className="px-1.5 text-[10px] font-semibold uppercase tracking-wider text-indigo-300">
+            Table
+          </span>
+          <div className="h-3.5 w-px bg-neutral-800 mx-0.5" />
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => editor.chain().focus().addRowBefore().run()}
+            className={tableActionClass}
+            title="Add row above"
+          >
+            + Row Above
+          </button>
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => editor.chain().focus().addRowAfter().run()}
+            className={tableActionClass}
+            title="Add row below"
+          >
+            + Row Below
+          </button>
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => editor.chain().focus().deleteRow().run()}
+            className={tableActionClass}
+            title="Delete current row"
+          >
+            − Row
+          </button>
+          <div className="h-3.5 w-px bg-neutral-800 mx-0.5" />
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => editor.chain().focus().addColumnBefore().run()}
+            className={tableActionClass}
+            title="Add column left"
+          >
+            + Col Left
+          </button>
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => editor.chain().focus().addColumnAfter().run()}
+            className={tableActionClass}
+            title="Add column right"
+          >
+            + Col Right
+          </button>
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => editor.chain().focus().deleteColumn().run()}
+            className={tableActionClass}
+            title="Delete current column"
+          >
+            − Col
+          </button>
+          <div className="h-3.5 w-px bg-neutral-800 mx-0.5" />
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => editor.chain().focus().deleteTable().run()}
+            className="flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium text-rose-400 hover:bg-rose-500/15 hover:text-rose-300 transition-colors"
+            title="Delete table"
+          >
+            <Trash2 className="h-3 w-3" />
+            <span>Delete</span>
+          </button>
+        </div>
+      )}
       <EditorContent editor={editor} />
     </div>
   );
