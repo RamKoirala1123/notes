@@ -73,7 +73,26 @@ function HomePageContent() {
   const todos = useLiveQuery(() => db.todos.orderBy("updated_at").reverse().toArray(), []) || [];
   const todoLists = useLiveQuery(() => db.todoLists.orderBy("updated_at").reverse().toArray(), []) || [];
 
-  const [activeTodoListId, setActiveTodoListId] = useState<number | null>(null);
+  const [todoTabs, setTodoTabs] = useState<{ ids: number[]; active: number | null } | null>(null);
+  const activeTodoListId = todoTabs?.active ?? null;
+
+  const openTodoList = (id: number) => {
+    setTodoTabs((current) => ({
+      ids: Array.from(new Set([...(current?.ids ?? []), id])),
+      active: id,
+    }));
+  };
+
+  const closeTodoTab = (id: number) => {
+    setTodoTabs((current) => {
+      if (!current) return current;
+      const index = current.ids.indexOf(id);
+      const ids = current.ids.filter((tabId) => tabId !== id);
+      const active =
+        current.active === id ? ids[Math.min(index, ids.length - 1)] ?? null : current.active;
+      return { ids, active };
+    });
+  };
 
   useEffect(() => {
     if (window.matchMedia("(max-width: 767px)").matches) setEditorViewMode("edit");
@@ -111,12 +130,13 @@ function HomePageContent() {
     activeTabButton.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [activeNoteId, activeView]);
 
-  // Set initial active todo list
+  // Set initial open todo list tabs
   useEffect(() => {
-    if (todoLists.length > 0 && (activeTodoListId === null || !todoLists.some((l) => l.id === activeTodoListId))) {
-      setActiveTodoListId(todoLists[0].id || null);
+    const validIds = todoLists.map((l) => l.id).filter((id): id is number => Boolean(id));
+    if (validIds.length > 0) {
+      setTodoTabs((current) => current ?? { ids: validIds, active: validIds[0] });
     }
-  }, [todoLists, activeTodoListId]);
+  }, [todoLists]);
 
   const activeNote = notes.find((n) => n.id === activeNoteId);
   const pendingTodosCount = todos.filter((t) => !t.completed).length;
@@ -219,7 +239,7 @@ function HomePageContent() {
         updated_at: new Date().toISOString(),
       });
       showToast(`Todo list "${trimmed}" created!`);
-      setActiveTodoListId(id);
+      openTodoList(id);
       return id;
     } catch (err) {
       console.error("Failed to create todo list:", err);
@@ -244,8 +264,7 @@ function HomePageContent() {
             if (task.sync_id) void deleteRemoteRecord("todos", task.sync_id);
           }
         }
-        const remaining = todoLists.filter((l) => l.id !== id);
-        setActiveTodoListId(remaining.length > 0 ? remaining[0].id || null : null);
+        closeTodoTab(id);
         showToast(`Todo list "${listTitle}" deleted.`);
       } catch (err) {
         console.error("Failed to delete todo list:", err);
@@ -315,6 +334,23 @@ function HomePageContent() {
         return;
       }
 
+      // Alt+W and Ctrl+Alt+W close the active tab (Note tab or Todo list tab).
+      // (Browsers reserve Ctrl/Cmd+W in regular tabs, while it works in PWA standalone mode.)
+      if (!e.shiftKey && (isModifier || e.altKey) && (e.key.toLowerCase() === "w" || e.code === "KeyW")) {
+        e.preventDefault();
+        if (isDialogOpen || e.repeat) return;
+        if (activeView === "todos") {
+          if (activeTodoListId !== null) {
+            closeTodoTab(activeTodoListId);
+          }
+        } else if (activeView === "tags") {
+          setActiveView("notes");
+        } else if (activeNoteId !== null) {
+          closeTab(activeNoteId);
+        }
+        return;
+      }
+
       // 3. Save Note: ⌘ + S / Ctrl + S (Global preventDefault & fallback)
       if (isModifier && (e.key.toLowerCase() === "s" || e.code === "KeyS")) {
         e.preventDefault();
@@ -337,7 +373,7 @@ function HomePageContent() {
 
     window.addEventListener("keydown", handleKeyDown, { capture: true });
     return () => window.removeEventListener("keydown", handleKeyDown, { capture: true });
-  }, [notes, activeNote, activeView, isDialogOpen, editorViewMode]);
+  }, [notes, activeNote, activeNoteId, activeTodoListId, activeView, isDialogOpen, editorViewMode]);
 
   const handleSaveNote = async (updatedNote: Note) => {
     if (updatedNote.id) {
@@ -455,7 +491,7 @@ function HomePageContent() {
         todoLists={todoLists}
         activeTodoListId={activeTodoListId}
         onSelectTodoList={(id) => {
-          setActiveTodoListId(id);
+          openTodoList(id);
           setActiveView("todos");
           setIsMobileOpen(false);
         }}
@@ -573,8 +609,10 @@ function HomePageContent() {
             taskTitleRef={taskTitleRef}
             todos={todos}
             todoLists={todoLists}
+            openTodoListIds={todoTabs?.ids}
             activeTodoListId={activeTodoListId}
-            onSelectTodoList={setActiveTodoListId}
+            onSelectTodoList={openTodoList}
+            onCloseTodoTab={closeTodoTab}
             onCreateTodoList={handleCreateTodoList}
             onDeleteTodoList={handleDeleteTodoList}
             onRenameTodoList={handleRenameTodoList}
@@ -594,7 +632,7 @@ function HomePageContent() {
               if (note.id) openNotes([note.id]);
             }}
             onSelectTodoList={(id) => {
-              setActiveTodoListId(id);
+              openTodoList(id);
             }}
             onSwitchToNotes={() => setActiveView("notes")}
             onSwitchToTodos={() => setActiveView("todos")}

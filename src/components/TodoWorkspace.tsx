@@ -36,8 +36,10 @@ interface TodoWorkspaceProps {
   taskTitleRef: React.Ref<HTMLInputElement>;
   todos: Todo[];
   todoLists: TodoList[];
+  openTodoListIds?: number[];
   activeTodoListId: number | null;
   onSelectTodoList: (id: number) => void;
+  onCloseTodoTab?: (id: number) => void;
   onCreateTodoList: (title: string) => Promise<number | void>;
   onDeleteTodoList: (id: number) => Promise<void> | void;
   onRenameTodoList: (id: number, newTitle: string) => Promise<void> | void;
@@ -51,8 +53,10 @@ export const TodoWorkspace: React.FC<TodoWorkspaceProps> = ({
   taskTitleRef,
   todos,
   todoLists,
+  openTodoListIds,
   activeTodoListId,
   onSelectTodoList,
+  onCloseTodoTab,
   onCreateTodoList,
   onDeleteTodoList,
   onRenameTodoList,
@@ -122,10 +126,15 @@ export const TodoWorkspace: React.FC<TodoWorkspaceProps> = ({
     setIsSelectMode(false);
   };
 
-  // Determine active list (fallback to first list)
+  // Visible open tabs in TodoWorkspace
+  const visibleTodoLists = openTodoListIds
+    ? openTodoListIds.flatMap((id) => todoLists.find((l) => l.id === id) ?? [])
+    : todoLists;
+
+  // Determine active list (fallback to first open list)
   const activeList =
-    todoLists.find((l) => l.id === activeTodoListId) ||
-    (todoLists.length > 0 ? todoLists[0] : null);
+    visibleTodoLists.find((l) => l.id === activeTodoListId) ||
+    (visibleTodoLists.length > 0 ? visibleTodoLists[0] : null);
   const effectiveListId = activeList?.id;
 
   // Extract all existing tags for suggestions
@@ -503,7 +512,7 @@ export const TodoWorkspace: React.FC<TodoWorkspaceProps> = ({
       {/* 1. Sleek Tab Strip for Todo Lists */}
       <div className="border-b border-white/[0.06] bg-neutral-950 px-4 pt-2 hidden md:flex items-center justify-between shrink-0">
         <div className="flex items-center gap-1 overflow-x-auto scrollbar-none">
-          {todoLists.map((list) => {
+          {visibleTodoLists.map((list) => {
             const isCurrent = list.id === effectiveListId;
             const itemsInList = todos.filter(
               (t) => t.list_id === list.id || (!t.list_id && list.id === todoLists[0]?.id)
@@ -534,6 +543,22 @@ export const TodoWorkspace: React.FC<TodoWorkspaceProps> = ({
                   {pendingInList}
                 </span>
 
+                {/* Close tab button */}
+                {onCloseTodoTab && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (list.id) onCloseTodoTab(list.id);
+                    }}
+                    className="p-0.5 rounded hover:bg-white/[0.08] text-neutral-500 hover:text-white transition-colors ml-0.5"
+                    title={`Close tab "${list.title}"`}
+                    aria-label={`Close ${list.title}`}
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                )}
+
                 {/* Delete list button on tab hover if > 1 list */}
                 {todoLists.length > 1 && (
                   <button
@@ -541,7 +566,7 @@ export const TodoWorkspace: React.FC<TodoWorkspaceProps> = ({
                       e.stopPropagation();
                       if (list.id) onDeleteTodoList(list.id);
                     }}
-                    className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-white/[0.08] text-neutral-500 hover:text-rose-400 transition-opacity ml-0.5"
+                    className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-white/[0.08] text-neutral-500 hover:text-rose-400 transition-opacity"
                     title={`Delete list "${list.title}"`}
                   >
                     <Trash2 className="w-3 h-3" />
@@ -613,6 +638,33 @@ export const TodoWorkspace: React.FC<TodoWorkspaceProps> = ({
         )}
       </div>
 
+      {openTodoListIds && visibleTodoLists.length === 0 ? (
+        <div className="flex-1 flex flex-col items-center justify-center text-center p-6 text-neutral-500">
+          <CheckSquare className="w-10 h-10 mb-3 opacity-30 text-indigo-400" />
+          <h2 className="text-base font-bold mb-1 text-neutral-300">No open todo lists</h2>
+          <p className="text-xs mb-4">Open a list from the sidebar or create a new one.</p>
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            {todoLists.slice(0, 4).map((list) => (
+              <button
+                key={list.id}
+                type="button"
+                onClick={() => list.id && onSelectTodoList(list.id)}
+                className="px-3 py-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.08] text-neutral-200 text-xs transition-colors"
+              >
+                {list.title}
+              </button>
+            ))}
+            <button
+              type="button"
+              onClick={() => setIsCreatingList(true)}
+              className="px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs transition-colors"
+            >
+              + New List
+            </button>
+          </div>
+        </div>
+      ) : (
+      <>
       {/* 2. Clean Compact Header + Filter Bar (Single clean bar — NO description paragraph!) */}
       <div className="px-5 py-3 border-b border-white/[0.06] bg-neutral-900/30 flex flex-wrap items-center justify-between gap-3 shrink-0">
         {/* Simple Title + Mini Progress Pill */}
@@ -1258,6 +1310,8 @@ export const TodoWorkspace: React.FC<TodoWorkspaceProps> = ({
           })
         )}
       </div>
+      </>
+      )}
     </div>
   );
 };
